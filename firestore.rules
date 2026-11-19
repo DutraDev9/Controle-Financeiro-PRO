@@ -1,0 +1,49 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Admin = existe um documento admins/{uid}. Só dá para criar pelo Console do Firebase.
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Perfil do usuário (sem senha, sem papel/role)
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['email', 'name', 'createdAt', 'lastLoginAt']);
+      allow update: if (isOwner(uid) || isAdmin())
+        && request.resource.data.keys().hasOnly(['email', 'name', 'createdAt', 'lastLoginAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Dados financeiros: só o dono grava; admin só lê/apaga
+    match /finance/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow create, update: if isOwner(uid);
+      allow delete: if isAdmin();
+    }
+
+    // Lista de admins: o próprio usuário só consegue saber se ELE é admin; ninguém grava pelo app
+    match /admins/{uid} {
+      allow get: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // Todo o resto é bloqueado
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

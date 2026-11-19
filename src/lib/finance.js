@@ -1,0 +1,378 @@
+// Funções puras do Controle Financeiro (sem React, sem Firebase) — fáceis de testar.
+// REGRA DE OURO: todo dinheiro é guardado em CENTAVOS (número inteiro). Nada de float.
+
+export const DEFAULT_CATEGORIES = [
+  'Alimentação',
+  'Compras',
+  'Transporte',
+  'Moradia',
+  'Lazer',
+  'Saúde',
+  'Educação',
+  'Assinaturas',
+  'Outros'
+];
+
+export const MAX_INSTALLMENTS = 48;
+
+// ---------- Dinheiro ----------
+
+// "254462" -> "2.544,62" (máscara enquanto digita)
+export const formatInputCurrency = (raw) => {
+  const digits = String(raw || '').replace(/\D/g, '').slice(0, 12);
+  if (!digits) return '';
+  return (parseInt(digits, 10) / 100).toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+};
+
+// 254462 -> "2.544,62" (para preencher inputs); 0 -> ''
+export const centsToMasked = (cents) => {
+  const n = Math.round(Number(cents));
+  if (!n || n <= 0) return '';
+  return (n / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+
+// "2.544,62" -> 254462
+export const parseMaskedToCents = (masked) => {
+  const digits = String(masked || '').replace(/\D/g, '');
+  return digits ? parseInt(digits, 10) : 0;
+};
+
+// 254462 -> "R$ 2.544,62"
+export const formatBRL = (cents) =>
+  ((Number(cents) || 0) / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+export const clampDay = (value, fallback = 1) => {
+  const n = parseInt(value, 10);
+  if (Number.isNaN(n)) return fallback;
+  return Math.min(31, Math.max(1, n));
+};
+
+// ---------- Meses absolutos ("YYYY-MM") ----------
+
+export const ym = (date = new Date()) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+
+export const isValidMonth = (m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || ''));
+
+const monthIndex = (m) => {
+  const [y, mo] = m.split('-').map(Number);
+  return y * 12 + (mo - 1);
+};
+
+export const addMonths = (m, n) => {
+  const i = monthIndex(m) + n;
+  const y = Math.floor(i / 12);
+  return `${y}-${String((i % 12) + 1).padStart(2, '0')}`;
+};
+
+// quantos meses de "from" até "to" (positivo se to é depois)
+export const diffMonths = (from, to) => monthIndex(to) - monthIndex(from);
+
+export const monthLabel = (m) => {
+  const [y, mo] = m.split('-').map(Number);
+  const label = new Date(y, mo - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+};
+
+// "2026-11-17" -> Date local (sem bug de fuso horário)
+export const parseLocalDate = (str) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ''));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+export const todayISO = () => {
+  const d = new Date();
+  return `${ym(d)}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// ---------- Parcelas (divisão exata em centavos) ----------
+
+// valor da parcela k (1..n); as primeiras "sobras" de centavos vão nas primeiras parcelas
+export const installmentAt = (totalCents, n, k) => {
+  const base = Math.floor(totalCents / n);
+  const rest = totalCents - base * n;
+  return base + (k <= rest ? 1 : 0);
+};
+
+// soma das primeiras "elapsed" parcelas
+export const paidBefore = (totalCents, n, elapsed) => {
+  const base = Math.floor(totalCents / n);
+  const rest = totalCents - base * n;
+  return base * elapsed + Math.min(elapsed, rest);
+};
+
+// Em qual mês vence a primeira fatura de uma compra no crédito?
+// - compra no dia de fechamento (ou depois) entra na fatura que fecha no mês seguinte;
+// - se o vencimento é depois do fechamento, vence no mesmo mês do fechamento; senão, no mês seguinte.
+export const firstInvoiceMonth = (card, date = new Date()) => {
+  const closingDay = clampDay(card?.closingDay, 1);
+  const dueDay = clampDay(card?.dueDay, 10);
+  let closing = ym(date);
+  if (date.getDate() >= closingDay) closing = addMonths(closing, 1);
+  return dueDay > closingDay ? closing : addMonths(closing, 1);
+};
+
+// Situação de um gasto em um determinado mês
+export const expenseState = (exp, month) => {
+  const total = Number(exp.amountCents) || 0;
+  const n = Math.max(1, parseInt(exp.installments, 10) || 1);
+  const elapsed = diffMonths(exp.startMonth, month);
+
+  if (elapsed < 0) {
+    return {
+      status: 'scheduled',
+      currentInstallment: 0,
+      installmentCents: installmentAt(total, n, 1),
+      monthlyChargeCents: 0,
+      remainingCents: total
+    };
+  }
+  if (elapsed < n) {
+    const cents = installmentAt(total, n, elapsed + 1);
+    return {
+      status: 'active',
+      currentInstallment: elapsed + 1,
+      installmentCents: cents,
+      monthlyChargeCents: cents,
+      remainingCents: total - paidBefore(total, n, elapsed)
+    };
+  }
+  return {
+    status: elapsed === n ? 'paid' : 'archived', // some do histórico 1 mês depois de quitado
+    currentInstallment: n,
+    installmentCents: installmentAt(total, n, n),
+    monthlyChargeCents: 0,
+    remainingCents: 0
+  };
+};
+
+export const summarize = ({ fixedExpenses, expenses, cards, salaryCents, viewMonth, nowMonth }) => {
+  const visible = expenses
+    .map((e) => ({ ...e, ...expenseState(e, viewMonth) }))
+    .filter((e) => e.status !== 'archived');
+
+  const sum = (arr, pick) => arr.reduce((acc, x) => acc + (pick(x) || 0), 0);
+
+  const totalFixed = sum(fixedExpenses, (f) => f.amountCents);
+  const paidFixed = sum(
+    fixedExpenses.filter((f) => (f.paidMonths || []).includes(viewMonth)),
+    (f) => f.amountCents
+  );
+  const monthlyInstallments = sum(visible, (e) => e.monthlyChargeCents);
+  const remainingAccumulated = sum(visible, (e) => e.remainingCents);
+  const committed = totalFixed + monthlyInstallments;
+
+  // Limite usado = o que ainda falta pagar HOJE (não muda ao navegar entre meses)
+  const cardUsage = {};
+  cards.forEach((c) => {
+    cardUsage[c.id] = 0;
+  });
+  expenses.forEach((e) => {
+    if (e.paymentMethod === 'credit' && cardUsage[e.cardId] !== undefined) {
+      cardUsage[e.cardId] += expenseState(e, nowMonth).remainingCents;
+    }
+  });
+
+  return {
+    visible,
+    totalFixed,
+    paidFixed,
+    monthlyInstallments,
+    remainingAccumulated,
+    committed,
+    freeBalance: (Number(salaryCents) || 0) - committed,
+    cardUsage
+  };
+};
+
+// ---------- Estrutura de dados ----------
+
+export const emptyFinance = () => ({
+  version: 2,
+  salaryCents: 0,
+  cards: [],
+  customCategories: [],
+  fixedExpenses: [],
+  expenses: []
+});
+
+const toInt = (v, fallback = 0) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? n : fallback;
+};
+
+// Normaliza qualquer documento vindo do Firestore (nunca confia no formato)
+export const sanitizeFinance = (raw, nowMonth = ym()) => {
+  if (!raw || typeof raw !== 'object') return emptyFinance();
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  return {
+    version: 2,
+    salaryCents: Math.max(0, toInt(raw.salaryCents)),
+    cards: arr(raw.cards)
+      .filter((c) => c && c.id && c.name)
+      .map((c) => ({
+        id: String(c.id),
+        name: String(c.name),
+        limitCents: Math.max(0, toInt(c.limitCents)),
+        closingDay: clampDay(c.closingDay, 1),
+        dueDay: clampDay(c.dueDay, 10)
+      })),
+    customCategories: arr(raw.customCategories).filter((c) => typeof c === 'string' && c.trim()),
+    fixedExpenses: arr(raw.fixedExpenses)
+      .filter((f) => f && f.id)
+      .map((f) => ({
+        id: String(f.id),
+        name: String(f.name || 'Despesa'),
+        amountCents: Math.max(0, toInt(f.amountCents)),
+        paidMonths: arr(f.paidMonths).filter(isValidMonth)
+      })),
+    expenses: arr(raw.expenses)
+      .filter((e) => e && e.id)
+      .map((e) => ({
+        id: String(e.id),
+        what: String(e.what || 'Gasto'),
+        where: String(e.where || 'Não informado'),
+        amountCents: Math.max(0, toInt(e.amountCents)),
+        category: String(e.category || 'Outros'),
+        paymentMethod: ['pix', 'debit', 'credit'].includes(e.paymentMethod) ? e.paymentMethod : 'pix',
+        cardId: e.cardId ? String(e.cardId) : null,
+        installments: Math.min(MAX_INSTALLMENTS, Math.max(1, toInt(e.installments, 1))),
+        startMonth: isValidMonth(e.startMonth) ? e.startMonth : nowMonth,
+        purchaseDate: e.purchaseDate ? String(e.purchaseDate) : null
+      }))
+  };
+};
+
+// Converte os dados da versão antiga (localStorage, valores em reais e ciclos relativos)
+export const migrateLegacy = (old, nowMonth = ym()) => {
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  return sanitizeFinance(
+    {
+      salaryCents: Math.round((Number(old?.salary) || 0) * 100),
+      cards: arr(old?.cards).map((c) => ({
+        ...c,
+        limitCents: Math.round((Number(c.limit) || 0) * 100)
+      })),
+      customCategories: old?.customCategories,
+      fixedExpenses: arr(old?.fixedExpenses).map((f) => ({
+        ...f,
+        amountCents: Math.round((Number(f.amount) || 0) * 100),
+        paidMonths: []
+      })),
+      expenses: arr(old?.expenses).map((e) => ({
+        ...e,
+        amountCents: Math.round((Number(e.amount) || 0) * 100),
+        startMonth: addMonths(nowMonth, Math.trunc(Number(e.startCycle) || 0)),
+        purchaseDate: null
+      }))
+    },
+    nowMonth
+  );
+};
+
+// ---------- Leitor de fatura (texto do PDF) ----------
+
+const IGNORE_LINES = [
+  'pagamento recebido',
+  'pagamento efetuado',
+  'pagamento de fatura',
+  'total da fatura',
+  'saldo anterior',
+  'saldo restante',
+  'pagamento minimo',
+  'pagamento mínimo',
+  'limite total',
+  'limite disponível',
+  'limite disponivel',
+  'encargos',
+  'resumo da fatura',
+  'vencimento',
+  'valor total'
+];
+
+const MONEY = /(-\s*)?(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)/g;
+const LEADING_DATE = /^\s*\d{1,2}\s*[/-]\s*\d{1,2}(?:\s*[/-]\s*\d{2,4})?\s+/;
+const LEADING_MONTH =
+  /^\s*\d{1,2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç]*\.?(?:\s+\d{2,4})?\s+/i;
+const INSTALLMENT = /parcela\s*(\d{1,2})\s*(?:de|\/)\s*(\d{1,2})|\b(\d{1,2})\s*\/\s*(\d{1,2})\b/i;
+
+export const detectCard = (cards, source, fallbackId = '') => {
+  const text = String(source || '').toLowerCase();
+  let found = cards.find((c) => text.includes(c.name.toLowerCase()));
+  if (!found) {
+    const brands = [
+      [['nubank', 'nu pagamentos'], 'nu'],
+      [['mercado pago', 'mercadopago'], 'mercado'],
+      [['itau', 'itaú'], 'ita']
+    ];
+    for (const [keys, part] of brands) {
+      if (keys.some((k) => text.includes(k))) {
+        found = cards.find((c) => c.name.toLowerCase().includes(part));
+        if (found) break;
+      }
+    }
+  }
+  return found ? found.id : fallbackId || cards[0]?.id || '';
+};
+
+// Devolve { cardId, items } — items vazio quando nada foi reconhecido (nunca inventa gastos)
+export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') => {
+  const cardId = detectCard(cards, `${fileName} ${rawText}`, fallbackCardId);
+  const items = [];
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 4);
+
+  lines.forEach((line, idx) => {
+    const lower = line.toLowerCase();
+    if (IGNORE_LINES.some((kw) => lower.includes(kw))) return;
+
+    const matches = [...line.matchAll(MONEY)];
+    if (matches.length === 0) return;
+    const last = matches[matches.length - 1];
+    if (last[1]) return; // valor negativo = estorno/crédito
+    const installmentCents = parseMaskedToCents(last[2]);
+    if (installmentCents <= 0 || installmentCents > 10000000) return;
+
+    let rest = line.slice(0, last.index).replace(LEADING_DATE, '').replace(LEADING_MONTH, '');
+    if (!/[A-Za-zÀ-ÿ]/.test(rest)) return;
+
+    let current = 1;
+    let total = 1;
+    const m = rest.match(INSTALLMENT);
+    if (m) {
+      const c = parseInt(m[1] || m[3], 10);
+      const t = parseInt(m[2] || m[4], 10);
+      if (t >= 2 && t <= MAX_INSTALLMENTS && c >= 1 && c <= t) {
+        current = c;
+        total = t;
+        rest = rest.replace(m[0], ' ');
+      }
+    }
+
+    let what = rest
+      .replace(/R\$/g, '')
+      .replace(/\s*[-–—]\s*$/, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (what.length < 2) what = 'Consumo no cartão';
+
+    items.push({
+      id: `pdf-${Date.now()}-${idx}`,
+      what: what.slice(0, 45),
+      installmentCents,
+      totalCents: installmentCents * total,
+      currentInstallment: current,
+      totalInstallments: total,
+      category: 'Compras'
+    });
+  });
+
+  return { cardId, items: items.slice(0, 60) };
+};
