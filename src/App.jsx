@@ -15,8 +15,8 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from './firebase';
 import {
-  DEFAULT_CATEGORIES, MAX_INSTALLMENTS, formatInputCurrency, centsToMasked, parseMaskedToCents,
-  formatBRL, clampDay, ym, addMonths, diffMonths, isValidMonth, monthLabel, parseLocalDate,
+  DEFAULT_CATEGORIES, MAX_INSTALLMENTS_FORM, formatInputCurrency, centsToMasked, parseMaskedToCents,
+  formatBRL, maskedPreview, clampDay, ym, addMonths, diffMonths, isValidMonth, monthLabel, parseLocalDate,
   todayISO, firstInvoiceMonth, summarize, emptyFinance, sanitizeFinance, migrateLegacy,
   parseInvoiceText
 } from './lib/finance';
@@ -708,6 +708,16 @@ export default function App() {
       ? `Entra na fatura com vencimento em ${monthLabel(firstInvoiceMonth(formCard, formDate))}.`
       : '';
 
+  // Sem nenhum cartão, o método não pode ficar travado em "Crédito"
+  // (acontecia ao excluir o cartão e só voltava com reload da página).
+  useEffect(() => {
+    if (finance.cards.length === 0) {
+      if (form.method === 'credit') setForm((f) => ({ ...f, method: 'pix', cardId: '', installments: 1 }));
+      if (edit && edit.method === 'credit') setEditState((s) => ({ ...s, method: 'pix', cardId: '', installments: 1 }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finance.cards]);
+
   const handleCreateCategory = (e) => {
     e.preventDefault();
     const name = newCategoryName.trim();
@@ -737,11 +747,13 @@ export default function App() {
       category: form.category,
       paymentMethod: form.method,
       cardId: isCredit ? formCard.id : null,
-      installments: isCredit ? Math.max(1, Math.min(MAX_INSTALLMENTS, Number(form.installments) || 1)) : 1,
+      installments: isCredit ? Math.max(1, Math.min(MAX_INSTALLMENTS_FORM, Number(form.installments) || 1)) : 1,
       startMonth: isCredit ? firstInvoiceMonth(formCard, date) : ym(date),
       purchaseDate: form.date || null
     };
     update((f) => ({ ...f, expenses: [expense, ...f.expenses] }));
+    setShowCategoryCreator(false);
+    setNewCategoryName('');
     setForm({ ...EMPTY_FORM, date: todayISO(), category: form.category, method: form.method, cardId: form.cardId });
   };
 
@@ -761,7 +773,7 @@ export default function App() {
       category: exp.category,
       method: exp.paymentMethod,
       cardId: exp.cardId || finance.cards[0]?.id || '',
-      installments: exp.installments,
+      installments: Math.min(exp.installments, MAX_INSTALLMENTS_FORM),
       startMonth: exp.startMonth
     });
   };
@@ -784,7 +796,7 @@ export default function App() {
               category: edit.category,
               paymentMethod: edit.method,
               cardId: isCredit ? edit.cardId : null,
-              installments: isCredit ? Math.max(1, Math.min(MAX_INSTALLMENTS, Number(edit.installments) || 1)) : 1,
+              installments: isCredit ? Math.max(1, Math.min(MAX_INSTALLMENTS_FORM, Number(edit.installments) || 1)) : 1,
               startMonth: edit.startMonth
             }
           : x
@@ -1100,9 +1112,9 @@ export default function App() {
             </div>
 
             <input ref={pdfInputRef} type="file" accept="application/pdf" onChange={handlePdfUpload} className="hidden" />
-            <button type="button" onClick={() => pdfInputRef.current && pdfInputRef.current.click()} disabled={isReadingPdf || readOnly || loadState !== 'ready'} className="px-2.5 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 disabled:opacity-40 border border-purple-500/40 text-purple-300 text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
+            <button type="button" onClick={() => pdfInputRef.current && pdfInputRef.current.click()} disabled={isReadingPdf || readOnly || loadState !== 'ready'} title="Importar fatura em PDF: abre o seletor de arquivo para ler os lançamentos do PDF" className="px-2.5 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 disabled:opacity-40 border border-purple-500/40 text-purple-300 text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
               <FileText className="w-3.5 h-3.5" />
-              <span>{isReadingPdf ? 'Lendo…' : 'Fatura PDF'}</span>
+              <span>{isReadingPdf ? 'Lendo…' : 'Importar fatura PDF'}</span>
             </button>
 
             <button type="button" onClick={openPasswordModal} className="px-2.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 border border-slate-800 text-slate-300 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer" title={user.hasPassword ? 'Alterar senha' : 'Definir senha'}>
@@ -1261,6 +1273,7 @@ export default function App() {
                           <input type="text" inputMode="numeric" value={salaryInput} onChange={(e) => setSalaryInput(formatInputCurrency(e.target.value))} placeholder="0,00" className="w-full bg-[#070b14] border border-emerald-500/50 rounded-lg px-3 py-1.5 text-lg font-bold text-emerald-400 outline-none" autoFocus />
                           <button type="button" onClick={handleSaveSalary} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition cursor-pointer">Salvar</button>
                         </div>
+                        {salaryInput ? <p className="text-[11px] text-emerald-300/80 mt-1">Vai salvar: {maskedPreview(salaryInput) || 'R$ 0,00'}</p> : null}
                       </div>
                     ) : (
                       <>
@@ -1360,7 +1373,10 @@ export default function App() {
                 </div>
                 <form onSubmit={handleSaveCard} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
                   <input type="text" value={cardForm.name} onChange={(e) => setCardForm({ ...cardForm, name: e.target.value })} placeholder="Nome (ex: Nubank)" className={INPUT} />
-                  <input type="text" inputMode="numeric" value={cardForm.limit} onChange={(e) => setCardForm({ ...cardForm, limit: formatInputCurrency(e.target.value) })} placeholder="Limite total (R$)" className={INPUT} />
+                  <div>
+                    <input type="text" inputMode="numeric" value={cardForm.limit} onChange={(e) => setCardForm({ ...cardForm, limit: formatInputCurrency(e.target.value) })} placeholder="Limite total (R$)" className={INPUT} />
+                    {cardForm.limit ? <p className="text-[11px] text-purple-300 mt-1">{maskedPreview(cardForm.limit) || 'R$ 0,00'}</p> : null}
+                  </div>
                   <input type="number" min="1" max="31" value={cardForm.closing} onChange={(e) => setCardForm({ ...cardForm, closing: e.target.value })} placeholder="Dia de fechamento" title="Dia de fechamento da fatura" className={INPUT} />
                   <input type="number" min="1" max="31" value={cardForm.due} onChange={(e) => setCardForm({ ...cardForm, due: e.target.value })} placeholder="Dia de vencimento" title="Dia de vencimento da fatura" className={INPUT} />
                   <button type="submit" className="bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded-xl py-2 px-4 flex items-center justify-center gap-1.5 transition cursor-pointer">
@@ -1404,6 +1420,7 @@ export default function App() {
                   <div className="mb-4 p-3 rounded-xl bg-[#090d16] border border-emerald-500/30 flex items-center gap-2">
                     <input type="text" value={newCategoryName} onChange={(e) => setNewCategoryName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleCreateCategory(e); }} placeholder="Nome da nova categoria…" className="w-full bg-transparent text-xs text-white outline-none" autoFocus />
                     <button type="button" onClick={handleCreateCategory} className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition cursor-pointer">Salvar</button>
+                    <button type="button" onClick={() => { setNewCategoryName(''); setShowCategoryCreator(false); }} className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold transition cursor-pointer">Cancelar</button>
                   </div>
                 )}
 
@@ -1433,6 +1450,7 @@ export default function App() {
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">Valor total (R$)</label>
                       <input type="text" inputMode="numeric" value={form.amount} onChange={(e) => setF({ amount: formatInputCurrency(e.target.value) })} placeholder="0,00" className={INPUT + ' font-semibold'} />
+                      {form.amount ? <p className="text-[11px] text-emerald-300 mt-1">{maskedPreview(form.amount) || 'R$ 0,00'}</p> : null}
                     </div>
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">Data da compra</label>
@@ -1586,7 +1604,10 @@ export default function App() {
               </div>
               <form onSubmit={handleSaveFixed} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-4">
                 <input type="text" value={fixedForm.name} onChange={(e) => setFixedForm({ ...fixedForm, name: e.target.value })} placeholder="Aluguel, Luz, Academia…" className={INPUT + ' flex-1 !py-2.5'} />
-                <input type="text" inputMode="numeric" value={fixedForm.amount} onChange={(e) => setFixedForm({ ...fixedForm, amount: formatInputCurrency(e.target.value) })} placeholder="Valor (R$)" className={INPUT + ' sm:w-44 !py-2.5'} />
+                <div className="sm:w-44">
+                  <input type="text" inputMode="numeric" value={fixedForm.amount} onChange={(e) => setFixedForm({ ...fixedForm, amount: formatInputCurrency(e.target.value) })} placeholder="Valor (R$)" className={INPUT + ' !py-2.5'} />
+                  {fixedForm.amount ? <p className="text-[11px] text-blue-300 mt-1">{maskedPreview(fixedForm.amount) || 'R$ 0,00'}</p> : null}
+                </div>
                 <button type="submit" className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0">
                   <Plus className="w-4 h-4" />
                   <span>{fixedForm.id ? 'Salvar' : 'Adicionar'}</span>
@@ -1630,7 +1651,7 @@ export default function App() {
             <div><label className="block text-[11px] text-slate-400 mb-1">O que foi gasto?</label><input type="text" value={edit.what} onChange={(e) => setE({ what: e.target.value })} className={INPUT} /></div>
             <div><label className="block text-[11px] text-slate-400 mb-1">Onde foi gasto?</label><input type="text" value={edit.where} onChange={(e) => setE({ where: e.target.value })} className={INPUT} /></div>
             <div className="grid grid-cols-2 gap-2.5">
-              <div><label className="block text-[11px] text-slate-400 mb-1">Valor total (R$)</label><input type="text" inputMode="numeric" value={edit.amount} onChange={(e) => setE({ amount: formatInputCurrency(e.target.value) })} className={INPUT + ' font-bold !text-emerald-400'} /></div>
+              <div><label className="block text-[11px] text-slate-400 mb-1">Valor total (R$)</label><input type="text" inputMode="numeric" value={edit.amount} onChange={(e) => setE({ amount: formatInputCurrency(e.target.value) })} className={INPUT + ' font-bold !text-emerald-400'} />{edit.amount ? <p className="text-[11px] text-emerald-300 mt-1">{maskedPreview(edit.amount) || 'R$ 0,00'}</p> : null}</div>
               <div><label className="block text-[11px] text-slate-400 mb-1">1ª cobrança (mês)</label><input type="month" value={edit.startMonth} onChange={(e) => setE({ startMonth: e.target.value })} className={INPUT} /></div>
             </div>
             <div>
@@ -1662,7 +1683,7 @@ export default function App() {
                   <div>
                     <label className="block text-[10px] text-slate-400 mb-1">Parcelas</label>
                     <select value={edit.installments} onChange={(e) => setE({ installments: Number(e.target.value) })} className={INPUT + ' cursor-pointer'}>
-                      {Array.from({ length: MAX_INSTALLMENTS }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="bg-[#0f172a]">{n === 1 ? '1x (à vista)' : `${n}x`}</option>))}
+                      {Array.from({ length: MAX_INSTALLMENTS_FORM }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="bg-[#0f172a]">{n === 1 ? '1x (à vista)' : `${n}x`}</option>))}
                     </select>
                   </div>
                 </div>

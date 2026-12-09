@@ -1,17 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  formatInputCurrency, centsToMasked, parseMaskedToCents, formatBRL,
+  formatInputCurrency, centsToMasked, parseMaskedToCents, formatBRL, maskedPreview,
   ym, addMonths, diffMonths, installmentAt, paidBefore, firstInvoiceMonth,
   expenseState, summarize, migrateLegacy, sanitizeFinance, parseInvoiceText, emptyFinance
 } from './finance.js';
 
-test('dinheiro: máscara e conversão para centavos', () => {
-  assert.equal(formatInputCurrency('254462'), '2.544,62');
+test('dinheiro: máscara em reais (o que digita é reais, vírgula só p/ centavos)', () => {
+  // validação principal: digitar 5000 salva R$ 5.000,00 (antes salvava R$ 50,00)
+  assert.equal(formatInputCurrency('5000'), '5.000');
+  assert.equal(parseMaskedToCents('5000'), 500000);
+  assert.equal(parseMaskedToCents('5.000'), 500000);
+  assert.equal(formatInputCurrency('50,90'), '50,90');
+  assert.equal(parseMaskedToCents('50,90'), 5090);
+  assert.equal(formatInputCurrency('2544,62'), '2.544,62');
   assert.equal(parseMaskedToCents('2.544,62'), 254462);
+  assert.equal(parseMaskedToCents('0,05'), 5);
+  assert.equal(parseMaskedToCents('1.234,56'), 123456);
+  assert.equal(parseMaskedToCents(''), 0);
+  assert.equal(parseMaskedToCents('R$ 5.000,00'), 500000);
   assert.equal(centsToMasked(254462), '2.544,62');
+  assert.equal(centsToMasked(500000), '5.000,00');
   assert.equal(centsToMasked(0), '');
   assert.ok(formatBRL(254462).includes('2.544,62'));
+  // ida e volta: o que sai do campo volta igual
+  assert.equal(parseMaskedToCents(centsToMasked(500000)), 500000);
+  assert.equal(parseMaskedToCents(formatInputCurrency('5000')), 500000);
+  // prévia formatada ao lado do campo
+  assert.equal(maskedPreview('5000'), 'R$ 5.000,00');
+  assert.equal(maskedPreview('50,90'), 'R$ 50,90');
+  assert.equal(maskedPreview(''), '');
 });
 
 test('meses absolutos', () => {

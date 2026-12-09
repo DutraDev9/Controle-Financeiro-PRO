@@ -14,17 +14,23 @@ export const DEFAULT_CATEGORIES = [
 ];
 
 export const MAX_INSTALLMENTS = 48;
+// Máximo de parcelas oferecido nos formulários (criação e edição unificados).
+export const MAX_INSTALLMENTS_FORM = 24;
 
 // ---------- Dinheiro ----------
 
-// "254462" -> "2.544,62" (máscara enquanto digita)
+// REGRA: o que o usuário digita é o valor em REAIS. A vírgula separa os
+// centavos e os pontos são só separadores de milhar.
+// "5000" -> "5.000" | "50,90" -> "50,90" | "2544,62" -> "2.544,62"
 export const formatInputCurrency = (raw) => {
-  const digits = String(raw || '').replace(/\D/g, '').slice(0, 12);
-  if (!digits) return '';
-  return (parseInt(digits, 10) / 100).toLocaleString('pt-BR', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
+  let s = String(raw || '').replace(/[^\d,]/g, '');
+  const comma = s.indexOf(',');
+  if (comma !== -1) s = s.slice(0, comma + 1) + s.slice(comma + 1).replace(/,/g, '');
+  if (!s) return '';
+  const [intPart, decPart] = s.split(',');
+  const intFmt = (intPart.replace(/^0+(?=\d)/, '') || '0').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (decPart === undefined) return intFmt;
+  return `${intFmt},${decPart.slice(0, 2)}`;
 };
 
 // 254462 -> "2.544,62" (para preencher inputs); 0 -> ''
@@ -34,10 +40,21 @@ export const centsToMasked = (cents) => {
   return (n / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
-// "2.544,62" -> 254462
+// "5.000" -> 500000 | "50,90" -> 5090 | "2.544,62" -> 254462
+// (a parte inteira é reais; só a vírgula separa os centavos)
 export const parseMaskedToCents = (masked) => {
-  const digits = String(masked || '').replace(/\D/g, '');
-  return digits ? parseInt(digits, 10) : 0;
+  const s = String(masked || '').replace(/[^\d,]/g, '');
+  if (!s) return 0;
+  const [intPart = '', decPart = ''] = s.split(',');
+  const reais = parseInt(intPart || '0', 10) || 0;
+  const cents = parseInt((decPart + '00').slice(0, 2), 10) || 0;
+  return reais * 100 + cents;
+};
+
+// Prévia formatada do que será salvo, ex.: "5000" -> "R$ 5.000,00"; '' quando zero/vazio
+export const maskedPreview = (masked) => {
+  const cents = parseMaskedToCents(masked);
+  return cents > 0 ? formatBRL(cents) : '';
 };
 
 // 254462 -> "R$ 2.544,62"
