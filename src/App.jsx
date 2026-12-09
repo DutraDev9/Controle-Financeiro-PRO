@@ -28,6 +28,11 @@ import { extractPdfText } from './lib/pdf';
 const IDLE_LIMIT_MS = 30 * 60 * 1000; // logout automático após 30 min sem uso
 const IDLE_WARN_MS = 60 * 1000; // aviso 1 min antes
 
+// Verificação de e-mail: contas criadas com e-mail/senha a partir desta data
+// precisam verificar o e-mail (link do Firebase) antes de entrar no painel.
+// Contas criadas antes continuam entrando normalmente.
+const EMAIL_VERIFICATION_ENFORCED_FROM_MS = Date.parse('2026-12-09T17:00:00Z');
+
 const INPUT =
   'w-full bg-[#090d16] border border-slate-800 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none disabled:opacity-50';
 const PANEL = 'bg-[#0f172a] border border-slate-800/90 rounded-2xl p-5 shadow-lg';
@@ -185,6 +190,9 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authInfo, setAuthInfo] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyCooldown, setVerifyCooldown] = useState(0);
+  const verifyTimerRef = useRef(null);
   const pendingNameRef = useRef('');
 
   useEffect(() => {
@@ -205,7 +213,9 @@ export default function App() {
         email: (fbUser.email || '').toLowerCase(),
         name: fbUser.displayName || (fbUser.email || '').split('@')[0] || 'Usuário',
         isAdmin: false,
-        hasPassword: fbUser.providerData.some((p) => p.providerId === 'password')
+        hasPassword: fbUser.providerData.some((p) => p.providerId === 'password'),
+        emailVerified: fbUser.emailVerified,
+        createdAtMs: Date.parse(fbUser.metadata?.creationTime || '') || 0
       };
       try {
         const profile = await ensureProfile(fbUser, pendingNameRef.current);
@@ -262,13 +272,67 @@ export default function App() {
       try {
         await updateProfile(cred.user, { displayName: name });
         await sendEmailVerification(cred.user);
-      } catch (_) {}
+        setAuthInfo('Enviamos um link de verificação para o seu e-mail. Confira também o spam.');
+      } catch (err) {
+        setAuthError(authErrorMessage(err));
+      }
       setAuthPassword('');
     } catch (err) {
       pendingNameRef.current = '';
       setAuthError(authErrorMessage(err));
     } finally {
       setAuthBusy(false);
+    }
+  };
+
+  // ==========================================
+  // VERIFICAÇÃO DE E-MAIL (link do Firebase)
+  // ==========================================
+  const handleAlreadyVerified = async () => {
+    setAuthError('');
+    setAuthInfo('');
+    setVerifyBusy(true);
+    try {
+      const fbUser = auth.currentUser;
+      if (!fbUser) return;
+      await fbUser.reload();
+      if (fbUser.emailVerified) {
+        setUser((u) => (u ? { ...u, emailVerified: true } : u));
+      } else {
+        setAuthError('Ainda não confirmamos a verificação. Clique no link enviado para o seu e-mail e tente de novo.');
+      }
+    } catch (err) {
+      setAuthError(authErrorMessage(err));
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (verifyCooldown > 0 || verifyBusy) return;
+    setAuthError('');
+    setAuthInfo('');
+    setVerifyBusy(true);
+    try {
+      const fbUser = auth.currentUser;
+      if (!fbUser) return;
+      await sendEmailVerification(fbUser);
+      setAuthInfo('Link de verificação reenviado. Confira seu e-mail (e o spam).');
+      setVerifyCooldown(60);
+      if (verifyTimerRef.current) clearInterval(verifyTimerRef.current);
+      verifyTimerRef.current = setInterval(() => {
+        setVerifyCooldown((c) => {
+          if (c <= 1) {
+            clearInterval(verifyTimerRef.current);
+            return 0;
+          }
+          return c - 1;
+        });
+      }, 1000);
+    } catch (err) {
+      setAuthError(authErrorMessage(err));
+    } finally {
+      setVerifyBusy(false);
     }
   };
 
@@ -1037,6 +1101,78 @@ export default function App() {
             <GoogleIcon />
             <span>Continuar com Google</span>
           </button>
+        </div>
+      </Screen>
+    );
+  }
+
+  // Conta nova com e-mail/senha precisa verificar o e-mail antes de entrar.
+  // Contas criadas antes do corte e login com Google não são travados.
+  const needsEmailVerification =
+    user &&
+    user.hasPassword &&
+    !user.emailVerified &&
+    (user.createdAtMs || 0) >= EMAIL_VERIFICATION_ENFORCED_FROM_MS;
+
+  if (needsEmailVerification) {
+    return (
+      <Screen>
+        <div className="w-full max-w-md bg-[#0f172a] border border-slate-800/80 rounded-2xl p-6 sm:p-8 shadow-2xl">
+          <div className="flex items-center gap-3 mb-6">
+            <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <Wallet className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-white tracking-tight">Verifique seu e-mail</h1>
+              <p className="text-xs text-slate-400">Só falta um passo para liberar o acesso</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-300 mb-2">
+            Enviamos um link de verificação para <span className="font-semibold text-white">{user.email}</span>.
+          </p>
+          <p className="text-xs text-slate-400 mb-6">
+            Clique no link do e-mail para confirmar sua conta e liberar o painel. Confira também a caixa de spam.
+          </p>
+
+          {authError && (
+            <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
+          {authInfo && (
+            <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2">
+              <Check className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authInfo}</span>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleAlreadyVerified}
+              disabled={verifyBusy}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-lg shadow-emerald-600/20 cursor-pointer"
+            >
+              {verifyBusy ? 'Verificando…' : 'Já verifiquei, entrar'}
+            </button>
+            <button
+              type="button"
+              onClick={handleResendVerification}
+              disabled={verifyBusy || verifyCooldown > 0}
+              className="w-full py-2.5 rounded-xl bg-[#090d16] hover:bg-slate-800 disabled:opacity-60 border border-slate-800 text-slate-200 font-semibold text-sm transition cursor-pointer"
+            >
+              {verifyCooldown > 0 ? `Reenviar e-mail de verificação (${verifyCooldown}s)` : 'Reenviar e-mail de verificação'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLogout()}
+              className="w-full py-2 text-xs text-slate-400 hover:text-white transition cursor-pointer"
+            >
+              Voltar ao login
+            </button>
+          </div>
         </div>
       </Screen>
     );
