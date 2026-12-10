@@ -1034,7 +1034,7 @@ export default function App() {
       setPdfModal({
         ...result,
         fileName: file.name,
-        error: result.items.length
+        error: result.items.length || result.credits?.length
           ? ''
           : 'Não encontrei lançamentos neste PDF. Ele pode ser uma imagem escaneada ou ter um formato diferente. Nada foi adicionado.'
       });
@@ -1361,7 +1361,7 @@ export default function App() {
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
             {/* Navegador de meses */}
-            <div className="flex items-center gap-1 bg-[#0f172a] border border-slate-800 rounded-xl p-1 flex-1 sm:flex-initial min-w-0">
+            <div className="flex items-center gap-1 bg-[#0f172a] border border-slate-800 rounded-xl p-1 w-full sm:w-auto min-w-0">
               <button type="button" onClick={() => setViewMonth((m) => addMonths(m, -1))} className="px-2 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-slate-200 text-[11px] sm:text-xs font-semibold flex items-center gap-1 transition cursor-pointer shrink-0" title="Mês anterior">
                 <ChevronLeft className="w-3.5 h-3.5 text-emerald-400" />
                 <span className="hidden sm:inline">Anterior</span>
@@ -1874,8 +1874,9 @@ export default function App() {
                   </div>
                   <span className="text-xs text-slate-400">Exibindo: <strong className="text-emerald-400">{monthLabel(viewMonth)}</strong></span>
                 </div>
-                <div className="overflow-y-auto overflow-x-auto flex-1 min-h-0 pr-1">
-                  <table className="w-full text-left border-collapse min-w-[640px]">
+                <div className="overflow-y-auto flex-1 min-h-0 pr-1">
+                  <div className="hidden lg:block">
+                  <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-800 text-[11px] text-slate-400">
                         <th className="pb-2.5 font-medium">O que foi gasto</th>
@@ -1927,6 +1928,47 @@ export default function App() {
                       )}
                     </tbody>
                   </table>
+                  </div>
+                  {/* No celular a tabela não cabe: cada gasto vira um cartão empilhado, sem rolagem horizontal */}
+                  <div className="lg:hidden space-y-2">
+                    {summary.visible.length === 0 ? (
+                      <p className="py-16 text-center text-slate-500 text-xs">Nenhum gasto neste mês.</p>
+                    ) : (
+                      summary.visible.map((exp) => {
+                        const card = finance.cards.find((c) => c.id === exp.cardId);
+                        const isPaid = exp.status === 'paid';
+                        const isScheduled = exp.status === 'scheduled';
+                        return (
+                          <div key={exp.id} className={`bg-[#090d16] border border-slate-800/90 rounded-xl px-3 py-2.5 ${isPaid ? 'opacity-60' : ''}`}>
+                            <div className="flex items-start justify-between gap-2">
+                              <p className={`text-xs font-semibold leading-snug min-w-0 ${isPaid ? 'line-through text-slate-400' : 'text-white'}`}>{exp.what}</p>
+                              <span className="text-xs font-bold text-white shrink-0">{isPaid ? <span className="text-emerald-400">{formatBRL(0)}</span> : formatBRL(exp.remainingCents)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 mt-1.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-slate-400">
+                                <span className="px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-300">{exp.category}</span>
+                                {exp.where ? <span className="truncate">{exp.where}</span> : null}
+                                <span>{exp.paymentMethod === 'credit' ? `Cartão: ${card ? card.name : 'Crédito'}` : exp.paymentMethod === 'debit' ? 'Débito' : 'Pix'}</span>
+                                {isPaid ? (
+                                  <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold"><Check className="w-3 h-3" />Quitado ({exp.installments}/{exp.installments})</span>
+                                ) : isScheduled ? (
+                                  <span className="text-purple-300 font-semibold">Começa em {monthLabel(exp.startMonth)} (1/{exp.installments} de {formatBRL(exp.installmentCents)})</span>
+                                ) : exp.installments > 1 ? (
+                                  <span className="text-amber-400 font-semibold">{exp.currentInstallment}/{exp.installments} de {formatBRL(exp.installmentCents)}</span>
+                                ) : (
+                                  <span>À vista: {formatBRL(exp.amountCents)}</span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button type="button" onClick={() => openEdit(exp)} className="p-1.5 text-slate-400 hover:text-emerald-400 transition cursor-pointer" title="Editar"><Edit2 className="w-3.5 h-3.5" /></button>
+                                <button type="button" onClick={() => askDeleteExpense(exp)} className="p-1.5 text-slate-400 hover:text-rose-400 transition cursor-pointer" title="Excluir"><Trash2 className="w-3.5 h-3.5" /></button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -2076,6 +2118,23 @@ export default function App() {
                   {finance.cards.map((c) => (<option key={c.id} value={c.id} className="bg-[#0f172a]">{c.name}</option>))}
                 </select>
               </div>
+              {pdfModal.credits?.length > 0 && (
+                <div className="mb-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
+                  <p className="text-[11px] font-semibold text-emerald-300 mb-1.5">Crédito(s) na fatura — não entram como gasto</p>
+                  {pdfModal.credits.map((c) => (
+                    <div key={c.id} className="flex items-center justify-between gap-2 text-xs py-0.5">
+                      <span className="text-slate-300 min-w-0 truncate">{c.date ? `${c.date} · ` : ''}{c.what}</span>
+                      <span className="font-bold text-emerald-300 shrink-0">− {formatBRL(c.amountCents)}</span>
+                    </div>
+                  ))}
+                  <p className="text-[11px] text-slate-400 mt-1.5">
+                    Total de gastos: {formatBRL(pdfModal.items.reduce((a, i) => a + i.installmentCents, 0))} · Créditos: {formatBRL(pdfModal.credits.reduce((a, c) => a + c.amountCents, 0))}
+                  </p>
+                </div>
+              )}
+              {pdfModal.items.length === 0 && (
+                <p className="text-xs text-amber-300 mb-3">Nenhum gasto encontrado nesta fatura — só os créditos acima.</p>
+              )}
               <div className="max-h-60 overflow-y-auto bg-[#090d16] border border-slate-800 rounded-xl p-3 mb-4 space-y-2">
                 {pdfModal.items.map((item, idx) => (
                   <div key={item.id} className="flex items-center justify-between gap-2 text-xs border-b border-slate-800/70 pb-2 last:border-0 last:pb-0">

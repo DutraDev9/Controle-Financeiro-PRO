@@ -390,6 +390,24 @@ const IGNORE_LINES = [
 // Linhas de juros/taxas nunca são lançamentos (mesmo que tragam um valor em R$)
 const IGNORE_MONEY_WORDS = ['juros', 'iof', 'cet', 'multa por atraso', 'juros de mora'];
 
+// Reembolso/estorno/devolução é CRÉDITO, não gasto: o Mercado Pago imprime
+// o valor positivo (ex.: "16/11 Reembolso MERCADOLIVRE R$ 7.044,60"), então
+// só o nome da linha denuncia. Essas linhas vão para `credits` (exibidas na
+// prévia para conferir a reconciliação) e nunca viram despesa.
+const REFUND_WORDS = [
+  'reembolso',
+  'estorno',
+  'devolução',
+  'devolucao',
+  'devolvido',
+  'devolvida',
+  'crédito devolvido',
+  'credito devolvido',
+  'pagamento devolvido',
+  'ajuste de crédito',
+  'ajuste de credito'
+];
+
 // Só as seções de consumo/movimentações trazem lançamentos. O resto da fatura
 // (resumo, limites, ofertas de parcelamento, juros) não é lido.
 // Se nenhuma seção for encontrada (outro banco/layout), lê o texto inteiro
@@ -545,14 +563,18 @@ export const detectCard = (cards, source, fallbackId = '') => {
   return found ? found.id : fallbackId || cards[0]?.id || '';
 };
 
-// Devolve { cardId, items, invoiceMonth } — items vazio quando nada foi reconhecido (nunca inventa gastos)
+// Devolve { cardId, items, credits, invoiceMonth } — items vazio quando nada foi reconhecido (nunca inventa gastos)
 // Cada item traz `date` com a data da linha (ex.: "01/11"), usada na dedup da importação.
+// `credits` traz os reembolsos/estornos/valores negativos encontrados (ex.:
+// "Reembolso MERCADOLIVRE R$ 7.044,60"): são créditos, não gastos, e por isso
+// não entram em `items` — a prévia os exibe separados para a reconciliação.
 // `invoiceMonth` é o mês da fatura ("YYYY-MM") detectado no texto do PDF,
 // ou null quando não foi possível identificar (o chamador usa o mês exibido).
 export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') => {
   const cardId = detectCard(cards, `${fileName} ${rawText}`, fallbackCardId);
   const invoiceMonth = detectInvoiceMonth(rawText);
   const items = [];
+  const credits = [];
   const allLines = String(rawText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -586,7 +608,6 @@ export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') 
     const matches = [...line.matchAll(MONEY)];
     if (matches.length === 0) return;
     const last = matches[matches.length - 1];
-    if (last[1]) return; // valor negativo = estorno/crédito
     const installmentCents = parseMaskedToCents(last[2]);
     if (installmentCents <= 0 || installmentCents > 10000000) return;
 
@@ -613,6 +634,18 @@ export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') 
       .trim();
     if (what.length < 2) what = 'Consumo no cartão';
 
+    // Reembolso/estorno/devolução ou valor negativo = crédito, não gasto.
+    // O valor do reembolso vem positivo no PDF, então só o nome denuncia.
+    if (last[1] || REFUND_WORDS.some((kw) => what.toLowerCase().includes(kw))) {
+      credits.push({
+        id: `pdf-credit-${Date.now()}-${idx}`,
+        what: what.slice(0, 45),
+        date: dateText,
+        amountCents: installmentCents
+      });
+      return;
+    }
+
     items.push({
       id: `pdf-${Date.now()}-${idx}`,
       what: what.slice(0, 45),
@@ -625,5 +658,5 @@ export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') 
     });
   });
 
-  return { cardId, items: items.slice(0, 60), invoiceMonth };
+  return { cardId, items: items.slice(0, 60), credits: credits.slice(0, 60), invoiceMonth };
 };
