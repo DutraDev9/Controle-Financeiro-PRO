@@ -16,9 +16,9 @@ import {
 import { auth, db, googleProvider, isFirebaseConfigured } from './firebase';
 import {
   DEFAULT_CATEGORIES, MAX_INSTALLMENTS_FORM, formatInputCurrency, centsToMasked, parseMaskedToCents,
-  formatBRL, maskedPreview, clampDay, ym, addMonths, diffMonths, isValidMonth, monthLabel, parseLocalDate,
+  formatBRL, maskedPreview, clampDay, ym, addMonths, diffMonths, isValidMonth, monthLabel, monthShort, parseLocalDate,
   todayISO, firstInvoiceMonth, summarize, emptyFinance, sanitizeFinance, migrateLegacy,
-  parseInvoiceText, availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
+  parseInvoiceText, invoiceStartMonth, availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
 } from './lib/finance';
 import { extractPdfText } from './lib/pdf';
 
@@ -1052,6 +1052,11 @@ export default function App() {
   const handleConfirmPdf = () => {
     if (!pdfModal || !pdfModal.items.length) return;
     const cardId = pdfModal.cardId;
+    // O mês da fatura vem do PDF; sem ele, usa o mês exibido (comportamento antigo).
+    // Cada parcela cai no mês dela: a parcela indicada na fatura cai no mês da
+    // fatura, e a 1ª parcela é (current - 1) meses antes (ex.: 2/4 de nov/2026
+    // começa em out/2026; 12/12 de nov/2026 começa em dez/2025).
+    const invoiceMonth = pdfModal.invoiceMonth || viewMonth;
     const imported = pdfModal.items.map((item) => ({
       id: newId('pdf'),
       what: item.what,
@@ -1061,7 +1066,7 @@ export default function App() {
       paymentMethod: 'credit',
       cardId,
       installments: item.totalInstallments,
-      startMonth: addMonths(viewMonth, -(item.currentInstallment - 1)),
+      startMonth: invoiceStartMonth(invoiceMonth, item.currentInstallment),
       purchaseDate: null,
       // Data da linha na fatura (ex.: "01/11") — entra na chave de dedup.
       invoiceDate: item.date || null
@@ -2059,7 +2064,11 @@ export default function App() {
           ) : (
             <>
               <p className="text-[11px] text-purple-200 mb-3">
-                Os lançamentos serão adicionados considerando que esta é a fatura de <strong>{monthLabel(viewMonth)}</strong> (mês exibido). Em compras parceladas, o total é estimado como parcela × número de parcelas. Confira antes de confirmar.
+                {pdfModal.invoiceMonth ? (
+                  <>Os lançamentos serão adicionados na fatura de <strong>{monthLabel(pdfModal.invoiceMonth)}</strong> (mês detectado no PDF): cada parcela cai no mês dela — uma parcela 2/4 desta fatura cai em {monthShort(pdfModal.invoiceMonth)}, a 3ª no mês seguinte e a 4ª no outro. Em compras parceladas, o total é estimado como parcela × número de parcelas. Confira antes de confirmar.</>
+                ) : (
+                  <>Não consegui identificar o mês desta fatura no PDF, então os lançamentos serão adicionados considerando que esta é a fatura de <strong>{monthLabel(viewMonth)}</strong> (mês exibido). Em compras parceladas, o total é estimado como parcela × número de parcelas. Confira antes de confirmar.</>
+                )}
               </p>
               <div className="mb-3">
                 <label className="block text-[11px] text-slate-400 mb-1">Cartão</label>
@@ -2072,7 +2081,7 @@ export default function App() {
                   <div key={item.id} className="flex items-center justify-between gap-2 text-xs border-b border-slate-800/70 pb-2 last:border-0 last:pb-0">
                     <div className="min-w-0">
                       <p className="font-semibold text-white truncate">{item.what}</p>
-                      <p className="text-[11px] text-slate-400">Parcela {item.currentInstallment}/{item.totalInstallments} de {formatBRL(item.installmentCents)}</p>
+                      <p className="text-[11px] text-slate-400">Parcela {item.currentInstallment}/{item.totalInstallments} de {formatBRL(item.installmentCents)} · {monthShort(pdfModal.invoiceMonth || viewMonth)}</p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-bold text-purple-300">{formatBRL(item.totalCents)}</span>

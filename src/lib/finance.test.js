@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   formatInputCurrency, centsToMasked, parseMaskedToCents, formatBRL, maskedPreview,
   ym, addMonths, diffMonths, installmentAt, paidBefore, firstInvoiceMonth,
-  expenseState, summarize, migrateLegacy, sanitizeFinance, parseInvoiceText, emptyFinance,
+  expenseState, summarize, migrateLegacy, sanitizeFinance, parseInvoiceText, detectInvoiceMonth,
+  invoiceStartMonth, monthShort, emptyFinance,
   availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
 } from './finance.js';
 
@@ -111,6 +112,7 @@ test('leitor de fatura: fatura real Mercado Pago nov/2026 — só as 19 compras,
   // Trecho fiel da fatura real: resumo, seção de consumo e ofertas de parcelamento.
   const cards = [{ id: 'mp', name: 'Mercado Pago', limitCents: 1122000, closingDay: 5, dueDay: 10 }];
   const texto = [
+    'Essa é sua fatura de novembro de 2026',
     'Total a pagar Vence em Limite total Saque total',
     '10/11/2026 R$ 11.220,00 R$ 50,00',
     'R$ 2.248,35',
@@ -162,8 +164,9 @@ test('leitor de fatura: fatura real Mercado Pago nov/2026 — só as 19 compras,
     'Compras parceladas R$ 2.764,98',
     'Total R$ 2.764,98'
   ].join('\n');
-  const { cardId, items } = parseInvoiceText(texto, 'fatura-cartao-mercado-pago-2026-11.pdf', cards);
+  const { cardId, items, invoiceMonth } = parseInvoiceText(texto, 'fatura-cartao-mercado-pago-2026-11.pdf', cards);
   assert.equal(cardId, 'mp');
+  assert.equal(invoiceMonth, '2026-11'); // mês da fatura detectado no texto, não o mês exibido
   assert.equal(items.length, 19);
   const soma = items.reduce((acc, i) => acc + i.installmentCents, 0);
   assert.equal(soma, 224835); // R$ 2.248,35, igual ao total da fatura
@@ -250,4 +253,65 @@ test('leitor de fatura: datas não viram parcelas e nada é inventado', () => {
   assert.equal(items[1].totalInstallments, 1); // "03/12" era data
   assert.equal(items[2].currentInstallment, 2);
   assert.equal(parseInvoiceText('', 'x.pdf', cards).items.length, 0);
+});
+
+test('mês da fatura: detectado no texto do PDF, com armadilhas do mês anterior', () => {
+  const dez2026 = new Date(2026, 11, 10); // 10/dez/2026 (mês exibido seria dezembro)
+  // "fatura de novembro" vale; pagamento e total da fatura de outubro não valem
+  assert.equal(detectInvoiceMonth('Olá, Andrey\nEssa é sua fatura de novembro\nVence em 10/11/2026', dez2026), '2026-11');
+  assert.equal(detectInvoiceMonth('Pagamento da fatura de outubro/2026 R$ 2.680,48', dez2026), null);
+  assert.equal(detectInvoiceMonth('Total da fatura de outubro R$ 2.680,48', dez2026), null);
+  assert.equal(detectInvoiceMonth('Essa é sua fatura de novembro de 2025', dez2026), '2025-11');
+  // Sem ano: usa o ano atual, voltando um ano quando o mês ficaria no futuro
+  assert.equal(detectInvoiceMonth('Essa é sua fatura de dezembro', new Date(2027, 0, 5)), '2026-12');
+  assert.equal(detectInvoiceMonth('Essa é sua fatura de novembro', dez2026), '2026-11');
+  // Outras fontes: emissão, período de consumo e vencimento
+  assert.equal(detectInvoiceMonth('Emitida em: 06/11/2026', dez2026), '2026-11');
+  assert.equal(detectInvoiceMonth('Consumos de 06/10 a 05/11', dez2026), '2026-11');
+  assert.equal(detectInvoiceMonth('Consumos de 06/10/2026 a 05/11/2026', dez2026), '2026-11');
+  assert.equal(detectInvoiceMonth('Vencimento 10/11/2026', dez2026), '2026-11');
+  assert.equal(detectInvoiceMonth('Vence em 10/11/2026', dez2026), '2026-11');
+  // Sem nenhum sinal: null (o chamador usa o mês exibido como fallback)
+  assert.equal(detectInvoiceMonth('Total R$ 100,00\nLimite utilizado R$ 50,00', dez2026), null);
+  assert.equal(detectInvoiceMonth('', dez2026), null);
+  assert.equal(monthShort('2026-11'), 'nov/2026');
+});
+
+test('fatura: parcelas contam a partir do mês da fatura, não do mês exibido', () => {
+  const cards = [{ id: 'mp', name: 'Mercado Pago' }];
+  const texto = [
+    'Essa é sua fatura de novembro de 2026',
+    'Detalhes de consumo',
+    '10/09 GAL Parcela 2 de 4 R$ 555,25',
+    '09/09 MERCADOLIVRE Parcela 2 de 2 R$ 839,00',
+    '11/11 PG *KEOTO Parcela 12 de 12 R$ 205,83',
+    '10/10 MILLY CAKE R$ 37,00'
+  ].join('\n');
+  const { invoiceMonth, items } = parseInvoiceText(texto, 'fatura.pdf', cards);
+  assert.equal(invoiceMonth, '2026-11');
+  assert.equal(items.length, 4);
+  // Mês da 1ª parcela: a parcela indicada cai no mês da fatura
+  const start = (item) => invoiceStartMonth(invoiceMonth, item.currentInstallment);
+  const gal = items.find((i) => i.what === 'GAL');
+  assert.equal(start(gal), '2026-10'); // 2/4: 1ª em out, 2ª em nov, 3ª em dez, 4ª em jan
+  const ml = items.find((i) => i.what === 'MERCADOLIVRE');
+  assert.equal(start(ml), '2026-10'); // 2/2: 1ª em out, 2ª em nov
+  const keoto = items.find((i) => i.what.startsWith('PG *KEOTO'));
+  assert.equal(start(keoto), '2025-12'); // 12/12: 1ª em dez/2025
+  const milly = items.find((i) => i.what === 'MILLY CAKE');
+  assert.equal(start(milly), '2026-11'); // à vista: cai no mês da fatura
+  // E no mês da fatura, a parcela corrente é a indicada no PDF
+  for (const item of items) {
+    const state = expenseState(
+      { amountCents: item.totalCents, installments: item.totalInstallments, startMonth: start(item) },
+      '2026-11'
+    );
+    assert.equal(state.currentInstallment, item.currentInstallment);
+    assert.equal(state.monthlyChargeCents, item.installmentCents);
+  }
+  // Parcela 2/4 em nov/2026: 3ª em dez/2026 e 4ª em jan/2027
+  const galExp = { amountCents: gal.totalCents, installments: 4, startMonth: '2026-10' };
+  assert.equal(expenseState(galExp, '2026-12').currentInstallment, 3);
+  assert.equal(expenseState(galExp, '2027-01').currentInstallment, 4);
+  assert.equal(expenseState(galExp, '2027-02').status, 'paid');
 });

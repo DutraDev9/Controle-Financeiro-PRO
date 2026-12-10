@@ -94,6 +94,13 @@ export const monthLabel = (m) => {
   return label.charAt(0).toUpperCase() + label.slice(1);
 };
 
+// "2026-11" -> "nov/2026" (curto, para a prévia de importação)
+const MONTH_ABBR = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+export const monthShort = (m) => {
+  const [y, mo] = m.split('-').map(Number);
+  return `${MONTH_ABBR[mo - 1] || '?'}/${y}`;
+};
+
 // "2026-11-17" -> Date local (sem bug de fuso horário)
 export const parseLocalDate = (str) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ''));
@@ -427,6 +434,98 @@ const LEADING_MONTH =
   /^\s*\d{1,2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç]*\.?(?:\s+\d{2,4})?\s+/i;
 const INSTALLMENT = /parcela\s*(\d{1,2})\s*(?:de|\/)\s*(\d{1,2})|\b(\d{1,2})\s*\/\s*(\d{1,2})\b/i;
 
+// ---------- Mês da fatura (detecção a partir do texto do PDF) ----------
+
+const MONTH_NAMES_FULL = [
+  'janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'
+];
+
+// "novembro" / "nov" / "março" -> 11 / 11 / 3; 0 quando não é mês
+const monthNumberFromName = (name) => {
+  const n = String(name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z]/g, '');
+  const full = MONTH_NAMES_FULL.indexOf(n);
+  if (full !== -1) return full + 1;
+  const abbr = MONTH_ABBR.indexOf(n);
+  return abbr === -1 ? 0 : abbr + 1;
+};
+
+// Resolve o ano de um mês sem ano explícito: usa o ano atual, voltando um
+// ano quando o mês resultante ficaria no futuro (ex.: importar em jan/2027
+// uma fatura "de dezembro" é dezembro/2026, não dezembro/2027).
+const resolveInvoiceYear = (month, explicitYear, now) => {
+  if (explicitYear) {
+    const y = Number(explicitYear);
+    return y < 100 ? 2000 + y : y;
+  }
+  const y = now.getFullYear();
+  return month > now.getMonth() + 1 ? y - 1 : y;
+};
+
+// Detecta o mês da fatura ("YYYY-MM") a partir do texto do PDF; null quando
+// não dá para identificar (o chamador usa o mês exibido como fallback).
+// Fontes, em ordem de confiança:
+//  1) "fatura de <mês>" — ex.: "Essa é sua fatura de novembro"
+//  2) "Emitida em: DD/MM/AAAA" — o mês de emissão é o mês da fatura
+//  3) fim do período de consumo — "Consumos de 06/10 a 05/11"
+//  4) vencimento — último recurso (em alguns bancos o vencimento cai no mês
+//     seguinte ao fechamento, então só vale quando nada acima foi achado)
+// Linhas de "Pagamento da fatura de outubro/2026" e "Total da fatura de
+// outubro" falam do mês ANTERIOR e nunca valem como mês da fatura.
+export const detectInvoiceMonth = (rawText, now = new Date()) => {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const lower = String(rawText || '').toLowerCase();
+
+  for (const line of lines) {
+    const l = line.toLowerCase();
+    if (l.includes('pagamento') || l.includes('total')) continue;
+    const m = l.match(/fatura\s+(?:de\s+)?([a-zç]{3,9})(?:\s*(?:de|\/)\s*(\d{4}|\d{2}))?/);
+    if (m) {
+      const mo = monthNumberFromName(m[1]);
+      if (mo) return `${resolveInvoiceYear(mo, m[2], now)}-${String(mo).padStart(2, '0')}`;
+    }
+  }
+
+  const issued = lower.match(/emitid[oa]\s+em:?\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (issued) {
+    const mo = Number(issued[2]);
+    if (mo >= 1 && mo <= 12) {
+      return `${resolveInvoiceYear(mo, issued[3], now)}-${String(mo).padStart(2, '0')}`;
+    }
+  }
+
+  const period = lower.match(
+    /(?:consumos?|per[ií]odo)\s+de\s+\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*(\d{2,4}))?\s+a\s+\d{1,2}\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{2,4}))?/
+  );
+  if (period) {
+    const mo = Number(period[2]);
+    if (mo >= 1 && mo <= 12) {
+      return `${resolveInvoiceYear(mo, period[3] || period[1], now)}-${String(mo).padStart(2, '0')}`;
+    }
+  }
+
+  const due = lower.match(/(?:vencimento|vence\s+em)\s*:?\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (due) {
+    const mo = Number(due[2]);
+    if (mo >= 1 && mo <= 12) {
+      return `${resolveInvoiceYear(mo, due[3], now)}-${String(mo).padStart(2, '0')}`;
+    }
+  }
+
+  return null;
+};
+
+// Mês da 1ª parcela de um item da fatura: a parcela indicada na fatura cai
+// no mês da fatura, então a 1ª parcela é (current - 1) meses antes.
+// Ex.: item 2/4 de uma fatura de nov/2026 -> 1ª parcela em out/2026
+// (parcela 2 em nov, 3 em dez, 4 em jan); item 12/12 -> 1ª em dez/2025.
+export const invoiceStartMonth = (invoiceMonth, currentInstallment) =>
+  addMonths(invoiceMonth, -(Math.max(1, parseInt(currentInstallment, 10) || 1) - 1));
+
 export const detectCard = (cards, source, fallbackId = '') => {
   const text = String(source || '').toLowerCase();
   let found = cards.find((c) => text.includes(c.name.toLowerCase()));
@@ -446,10 +545,13 @@ export const detectCard = (cards, source, fallbackId = '') => {
   return found ? found.id : fallbackId || cards[0]?.id || '';
 };
 
-// Devolve { cardId, items } — items vazio quando nada foi reconhecido (nunca inventa gastos)
+// Devolve { cardId, items, invoiceMonth } — items vazio quando nada foi reconhecido (nunca inventa gastos)
 // Cada item traz `date` com a data da linha (ex.: "01/11"), usada na dedup da importação.
+// `invoiceMonth` é o mês da fatura ("YYYY-MM") detectado no texto do PDF,
+// ou null quando não foi possível identificar (o chamador usa o mês exibido).
 export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') => {
   const cardId = detectCard(cards, `${fileName} ${rawText}`, fallbackCardId);
+  const invoiceMonth = detectInvoiceMonth(rawText);
   const items = [];
   const allLines = String(rawText || '')
     .split(/\r?\n/)
@@ -523,5 +625,5 @@ export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') 
     });
   });
 
-  return { cardId, items: items.slice(0, 60) };
+  return { cardId, items: items.slice(0, 60), invoiceMonth };
 };
