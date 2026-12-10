@@ -1072,11 +1072,15 @@ export default function App() {
       invoiceDate: item.date || null
     }));
     update((f) => {
-      // A chave inclui a data da fatura: o mesmo gasto em meses diferentes não
-      // é tratado como duplicata. Itens idênticos no MESMO lote não são
-      // comparados entre si (só com o que já existe), então duas cobranças
-      // iguais no mesmo dia — ex.: 2x R$ 7,70 em 01/11 — entram as duas.
-      const key = (x) => `${x.cardId}|${x.what}|${x.amountCents}|${x.startMonth}|${x.installments}|${x.invoiceDate || ''}`;
+      // A chave NÃO inclui o valor: o banco concentra os centavos de
+      // arredondamento na 1ª parcela (ex.: 1/5 de R$ 15,87 na fatura de
+      // novembro e 2/5 de R$ 15,83 na de dezembro), então o total calculado
+      // (parcela × N) muda entre faturas da mesma compra. A chave inclui a
+      // data da compra, que é a mesma em todas as faturas daquela compra.
+      // Itens idênticos no MESMO lote não são comparados entre si (só com o
+      // que já existe), então duas cobranças iguais no mesmo dia — ex.: 2x
+      // R$ 7,70 em 01/11 — entram as duas.
+      const key = (x) => `${x.cardId}|${x.what}|${x.startMonth}|${x.installments}|${x.invoiceDate || ''}`;
       const existing = new Set(f.expenses.map(key));
       return { ...f, expenses: [...imported.filter((x) => !existing.has(key(x))), ...f.expenses] };
     });
