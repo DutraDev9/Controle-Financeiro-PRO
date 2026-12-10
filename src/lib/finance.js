@@ -207,6 +207,57 @@ export const summarize = ({ fixedExpenses, expenses, cards, salaryCents, viewMon
   };
 };
 
+// ---------- Limite do cartão ----------
+
+// Limite ainda disponível no cartão (em centavos): limite total menos o que
+// ainda falta pagar em gastos no crédito (parcelas futuras contam integralmente).
+// `excludeExpenseId` ignora um gasto (útil ao editar: o valor antigo não conta).
+export const availableLimitCents = (card, expenses, nowMonth, excludeExpenseId = null) => {
+  const limit = Number(card?.limitCents) || 0;
+  const used = (expenses || [])
+    .filter((e) => e.paymentMethod === 'credit' && e.cardId === card?.id && e.id !== excludeExpenseId)
+    .reduce((acc, e) => acc + expenseState(e, nowMonth).remainingCents, 0);
+  return Math.max(0, limit - used);
+};
+
+// Mensagem de erro quando um gasto no crédito passa do limite disponível;
+// '' quando cabe no limite (ou quando não é crédito / valor inválido).
+export const creditLimitError = (card, expenses, nowMonth, amountCents, excludeExpenseId = null) => {
+  if (!card || !(Number(amountCents) > 0)) return '';
+  const available = availableLimitCents(card, expenses, nowMonth, excludeExpenseId);
+  return Number(amountCents) > available
+    ? `Valor acima do limite disponível do cartão ${card.name} (${formatBRL(available)}). Reduza o valor ou pague parte da fatura antes de lançar.`
+    : '';
+};
+
+// ---------- Relatórios ----------
+
+// Gastos do mês por categoria (soma a parcela do mês de cada gasto visível).
+// Devolve [{ category, cents }] ordenado do maior para o menor.
+export const spendingByCategory = (visibleExpenses) => {
+  const byCategory = {};
+  (visibleExpenses || []).forEach((e) => {
+    const cents = Number(e.monthlyChargeCents) || 0;
+    if (cents <= 0) return;
+    byCategory[e.category || 'Outros'] = (byCategory[e.category || 'Outros'] || 0) + cents;
+  });
+  return Object.entries(byCategory)
+    .map(([category, cents]) => ({ category, cents }))
+    .sort((a, b) => b.cents - a.cents);
+};
+
+// Totais dos últimos `count` meses até `toMonth` (inclusive).
+// Devolve [{ month, label, fixed, installments, total }] do mais antigo ao mais recente.
+export const monthlyTotals = ({ fixedExpenses, expenses, cards, salaryCents, toMonth, nowMonth, count = 6 }) => {
+  const out = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const m = addMonths(toMonth, -i);
+    const s = summarize({ fixedExpenses, expenses, cards, salaryCents, viewMonth: m, nowMonth });
+    out.push({ month: m, label: monthLabel(m), fixed: s.totalFixed, installments: s.monthlyInstallments, total: s.committed });
+  }
+  return out;
+};
+
 // ---------- Estrutura de dados ----------
 
 export const emptyFinance = () => ({
@@ -260,7 +311,9 @@ export const sanitizeFinance = (raw, nowMonth = ym()) => {
         cardId: e.cardId ? String(e.cardId) : null,
         installments: Math.min(MAX_INSTALLMENTS, Math.max(1, toInt(e.installments, 1))),
         startMonth: isValidMonth(e.startMonth) ? e.startMonth : nowMonth,
-        purchaseDate: e.purchaseDate ? String(e.purchaseDate) : null
+        purchaseDate: e.purchaseDate ? String(e.purchaseDate) : null,
+        // Data da linha na fatura (ex.: "01/11") — usada na dedup da importação.
+        invoiceDate: e.invoiceDate ? String(e.invoiceDate) : null
       }))
   };
 };
@@ -298,6 +351,10 @@ const IGNORE_LINES = [
   'pagamento recebido',
   'pagamento efetuado',
   'pagamento de fatura',
+  'pagamento da fatura',
+  'pagamento fatura',
+  'pagamentos e créditos',
+  'pagamentos e creditos',
   'total da fatura',
   'saldo anterior',
   'saldo restante',
@@ -306,10 +363,62 @@ const IGNORE_LINES = [
   'limite total',
   'limite disponível',
   'limite disponivel',
+  'limite utilizado',
+  'compras parceladas',
+  'fatura parcelada',
+  'saque disponível',
+  'saque disponivel',
+  'saque utilizado',
+  'tarifa de saque',
+  'parcelamento de fatura',
+  'parcele a fatura',
+  'lançamentos futuros',
+  'lancamentos futuros',
   'encargos',
   'resumo da fatura',
   'vencimento',
   'valor total'
+];
+
+// Linhas de juros/taxas nunca são lançamentos (mesmo que tragam um valor em R$)
+const IGNORE_MONEY_WORDS = ['juros', 'iof', 'cet', 'multa por atraso', 'juros de mora'];
+
+// Só as seções de consumo/movimentações trazem lançamentos. O resto da fatura
+// (resumo, limites, ofertas de parcelamento, juros) não é lido.
+// Se nenhuma seção for encontrada (outro banco/layout), lê o texto inteiro
+// com as outras proteções (data no início + lista de ignorados).
+const CONSUMPTION_START = [
+  'detalhes de consumo',
+  'movimentações na fatura',
+  'movimentacoes na fatura',
+  'lançamentos da fatura',
+  'lancamentos da fatura',
+  'detalhe de consumo',
+  'transações',
+  'transacoes'
+];
+const CONSUMPTION_END = [
+  'parcele a fatura',
+  'lançamentos futuros',
+  'lancamentos futuros',
+  'compras internacionais',
+  'cobranças',
+  'cobrancas',
+  'teto de juros',
+  'datas importantes',
+  'opções de pagamento',
+  'opcoes de pagamento',
+  'limite do cartão',
+  'limite do cartao',
+  'saques com seu cartão',
+  'pagamento mínimo',
+  'pagamento minimo',
+  'juros e encargos',
+  'pagamento em atraso',
+  'fale com a gente',
+  'declaração anual',
+  'declaracao anual',
+  'seu cartão de crédito'
 ];
 
 const MONEY = /(-\s*)?(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)/g;
@@ -338,17 +447,39 @@ export const detectCard = (cards, source, fallbackId = '') => {
 };
 
 // Devolve { cardId, items } — items vazio quando nada foi reconhecido (nunca inventa gastos)
+// Cada item traz `date` com a data da linha (ex.: "01/11"), usada na dedup da importação.
 export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') => {
   const cardId = detectCard(cards, `${fileName} ${rawText}`, fallbackCardId);
   const items = [];
-  const lines = String(rawText || '')
+  const allLines = String(rawText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 4);
 
+  // Restringe a leitura às seções de consumo/movimentações, quando existirem.
+  let lines = allLines;
+  const startIdx = allLines.findIndex((l) => CONSUMPTION_START.some((kw) => l.toLowerCase().includes(kw)));
+  if (startIdx !== -1) {
+    let endIdx = allLines.length;
+    for (let i = startIdx + 1; i < allLines.length; i++) {
+      if (CONSUMPTION_END.some((kw) => allLines[i].toLowerCase().includes(kw))) {
+        endIdx = i;
+        break;
+      }
+    }
+    lines = allLines.slice(startIdx + 1, endIdx);
+  }
+
   lines.forEach((line, idx) => {
     const lower = line.toLowerCase();
     if (IGNORE_LINES.some((kw) => lower.includes(kw))) return;
+    if (IGNORE_MONEY_WORDS.some((kw) => lower.includes(kw))) return;
+
+    // Um lançamento de fatura começa com a data da compra (ex.: "06/09 ..." ou "15 MAR ...").
+    // Sem data no início não é lançamento: totais, limites, juros e ofertas ficam de fora.
+    const dateMatch = line.match(LEADING_DATE) || line.match(LEADING_MONTH);
+    if (!dateMatch) return;
+    const dateText = dateMatch[0].trim();
 
     const matches = [...line.matchAll(MONEY)];
     if (matches.length === 0) return;
@@ -383,6 +514,7 @@ export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') 
     items.push({
       id: `pdf-${Date.now()}-${idx}`,
       what: what.slice(0, 45),
+      date: dateText,
       installmentCents,
       totalCents: installmentCents * total,
       currentInstallment: current,

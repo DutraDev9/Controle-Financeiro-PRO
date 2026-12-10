@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   formatInputCurrency, centsToMasked, parseMaskedToCents, formatBRL, maskedPreview,
   ym, addMonths, diffMonths, installmentAt, paidBefore, firstInvoiceMonth,
-  expenseState, summarize, migrateLegacy, sanitizeFinance, parseInvoiceText, emptyFinance
+  expenseState, summarize, migrateLegacy, sanitizeFinance, parseInvoiceText, emptyFinance,
+  availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
 } from './finance.js';
 
 test('dinheiro: máscara em reais (o que digita é reais, vírgula só p/ centavos)', () => {
@@ -104,6 +105,127 @@ test('sanitizeFinance aceita lixo sem quebrar', () => {
   assert.equal(s.salaryCents, 0);
   assert.equal(s.expenses[0].installments, 48);
   assert.equal(s.expenses[0].startMonth, '2026-11');
+});
+
+test('leitor de fatura: fatura real Mercado Pago nov/2026 — só as 19 compras, sem falsos', () => {
+  // Trecho fiel da fatura real: resumo, seção de consumo e ofertas de parcelamento.
+  const cards = [{ id: 'mp', name: 'Mercado Pago', limitCents: 1122000, closingDay: 5, dueDay: 10 }];
+  const texto = [
+    'Total a pagar Vence em Limite total Saque total',
+    '10/11/2026 R$ 11.220,00 R$ 50,00',
+    'R$ 2.248,35',
+    'Parcelamento de fatura Pagamento mínimo',
+    'Até 1 + 15x R$ 254,45 R$ 337,26',
+    'Juros do parcelamento 8,90% a.m. (178,19% a.a), IOF 0,25% a.m. (3,05% a.a.) + Juros do rotativo 17,90% a.m. (621,39% a.a.), IOF 0,25% a.m. (3,05% a.a.) +',
+    'Consumos de 06/10 a 05/11 R$ 2.248,35 Juros do mês anterior R$ 0,00',
+    'Tarifas e encargos R$ 0,00 Pagamentos e créditos devolvidos R$ 2.680,48',
+    'Total da fatura de outubro R$ 2.680,48',
+    'Total R$ 2.248,35',
+    'Detalhes de consumo',
+    'Movimentações na fatura',
+    'Data Movimentações Valor em R$',
+    '13/10 Pagamento da fatura de outubro/2026 R$ 2.680,48',
+    'Cartão Visa [************8825]',
+    'Data Movimentações Valor em R$',
+    '06/09 MERCADOLIVRE*MERCADOLIVRE Parcela 2 de 5 R$ 7,67',
+    '06/09 MERCADOLIVRE*MERCADOLI Parcela 2 de 5 R$ 30,02',
+    '09/09 MERCADOLIVRE*MERCADOLIVRE Parcela 2 de 2 R$ 839,00',
+    '09/09 MERCADOLIVRE*MERCADOLIVRE Parcela 2 de 5 R$ 57,58',
+    '12/09 Steam Parcela 2 de 3 R$ 15,99',
+    '16/09 MP *MERCADOLIVRE Parcela 2 de 10 R$ 95,89',
+    '10/10 MERCADOLIVRE*MERCADOLIVRE Parcela 1 de 5 R$ 15,87',
+    '10/10 MERCADOLIVRE*MERCADOLIVRE Parcela 1 de 2 R$ 20,50',
+    '11/11 PG *KEOTO LTDA KE Parcela 12 de 12 R$ 205,83',
+    '01/05 MP*NOVAEDUCACAOLTDA Parcela 7 de 12 R$ 24,75',
+    '15/05 LITE *VivoEasyAnual Parcela 6 de 12 R$ 30,00',
+    'Total R$ 1.343,10',
+    'Cartão Visa [************3914]',
+    'Data Movimentações Valor em R$',
+    '08/09 ANNA VARIEDADES LTDA Parcela 2 de 2 R$ 22,00',
+    '10/09 GAL Parcela 2 de 4 R$ 555,25',
+    '10/10 MILLY CAKE R$ 37,00',
+    '11/10 JIM.COM ADRIANA CARVALHO R$ 119,89',
+    '01/11 CONCESSIONARIA BAHIA R$ 7,70',
+    '01/11 CONCESSIONARIA BAHIA R$ 7,70',
+    '01/11 DeijanioDaConceic R$ 56,71',
+    '17/03 PRIMAVERA MOVEIS Parcela 8 de 10 R$ 99,00',
+    'Total R$ 905,25',
+    'Parcele a fatura do seu Cartão de Crédito Mercado Pago',
+    '1 + [2]x R$ 818,85 1 + [3]x R$ 641,22',
+    'Total: R$ 1.637,70 Total: R$ 1.923,66',
+    'Limite utilizado R$ 5.013,33 no valor exato indicado no parcelamento',
+    'Limite disponível R$ 6.206,67 e paga menos encargos.',
+    'Saque disponível R$ 50,00',
+    'Tarifa de saque R$ 9,90 na fatura do próximo mês junto com os encargos.',
+    'Juros do rotativo 17,90% a.m. (621,39% a.a.)',
+    'CET (Custo Efetivo Total) rotativo 426,35% a.a',
+    'Compras parceladas R$ 2.764,98',
+    'Total R$ 2.764,98'
+  ].join('\n');
+  const { cardId, items } = parseInvoiceText(texto, 'fatura-cartao-mercado-pago-2026-11.pdf', cards);
+  assert.equal(cardId, 'mp');
+  assert.equal(items.length, 19);
+  const soma = items.reduce((acc, i) => acc + i.installmentCents, 0);
+  assert.equal(soma, 224835); // R$ 2.248,35, igual ao total da fatura
+  // Nenhum falso positivo: nada de pagamento, total, limite, juros, IOF ou CET
+  assert.ok(!items.some((i) => /pagamento|total|limite|juros|iof|cet|saque|tarifa/i.test(i.what)));
+  // As duas cobranças idênticas do mesmo dia são preservadas (não são duplicata)
+  const bahia = items.filter((i) => i.what === 'CONCESSIONARIA BAHIA');
+  assert.equal(bahia.length, 2);
+  assert.equal(bahia[0].installmentCents, 770);
+  assert.equal(bahia[0].date, '01/11');
+  // Todo item traz a data da linha (usada na dedup da importação)
+  assert.ok(items.every((i) => typeof i.date === 'string' && i.date.length > 0));
+  // Parcelas reconhecidas
+  const gal = items.find((i) => i.what === 'GAL');
+  assert.equal(gal.currentInstallment, 2);
+  assert.equal(gal.totalInstallments, 4);
+  assert.equal(gal.installmentCents, 55525);
+});
+
+test('limite do cartão: gasto acima do disponível é barrado, editar ignora o valor antigo', () => {
+  const card = { id: 'c1', name: 'Nubank', limitCents: 200000 };
+  const expenses = [
+    { id: 'e1', amountCents: 150000, installments: 1, startMonth: '2026-11', paymentMethod: 'credit', cardId: 'c1' }
+  ];
+  // R$ 2.000 de limite - R$ 1.500 em uso = R$ 500 disponíveis
+  assert.equal(availableLimitCents(card, expenses, '2026-11'), 50000);
+  assert.equal(creditLimitError(card, expenses, '2026-11', 50000), '');
+  assert.ok(creditLimitError(card, expenses, '2026-11', 50001).includes('500,00'));
+  assert.ok(creditLimitError(card, expenses, '2026-11', 100000).includes('Nubank'));
+  // Ao editar o próprio gasto, o valor antigo não conta: dá para manter R$ 1.500
+  assert.equal(creditLimitError(card, expenses, '2026-11', 150000, 'e1'), '');
+  assert.ok(creditLimitError(card, expenses, '2026-11', 200001, 'e1').includes('2.000,00'));
+  // Débito/Pix não passam por aqui (o chamador só valida crédito); sem cartão não há erro
+  assert.equal(creditLimitError(null, expenses, '2026-11', 999999), '');
+  assert.equal(creditLimitError(card, expenses, '2026-11', 0), '');
+});
+
+test('relatórios: gastos por categoria e evolução dos últimos 6 meses', () => {
+  const cards = [{ id: 'c1', name: 'Nubank' }];
+  const expenses = [
+    { id: 'e1', amountCents: 10000, installments: 1, startMonth: '2026-11', paymentMethod: 'pix', cardId: null, category: 'Alimentação' },
+    { id: 'e2', amountCents: 30000, installments: 3, startMonth: '2026-11', paymentMethod: 'credit', cardId: 'c1', category: 'Compras' },
+    { id: 'e3', amountCents: 5000, installments: 1, startMonth: '2026-10', paymentMethod: 'pix', cardId: null, category: 'Alimentação' }
+  ];
+  const fixed = [{ id: 'f1', amountCents: 20000, paidMonths: [] }];
+  const base = { fixedExpenses: fixed, expenses, cards, salaryCents: 0, nowMonth: '2026-11' };
+  const visible = summarize({ ...base, viewMonth: '2026-11' }).visible;
+  const byCat = spendingByCategory(visible);
+  assert.equal(byCat.length, 2);
+  assert.equal(byCat[0].category, 'Alimentação'); // 10.000 no mês (e3 é de outubro)
+  assert.equal(byCat[0].cents, 10000);
+  assert.equal(byCat[1].category, 'Compras'); // parcela 1/3 de 30.000
+  assert.equal(byCat[1].cents, 10000);
+  const months = monthlyTotals({ ...base, toMonth: '2026-11', count: 3 });
+  assert.equal(months.length, 3);
+  assert.equal(months[0].month, '2026-09');
+  assert.equal(months[2].month, '2026-11');
+  assert.equal(months[2].fixed, 20000);
+  assert.equal(months[2].installments, 20000); // novembro: e1 à vista + parcela 1/3 de e2
+  assert.equal(months[2].total, 40000);
+  assert.equal(months[1].installments, 5000); // outubro: o gasto à vista e3 (R$ 50,00)
+  assert.equal(months[1].total, 25000); // fixas + e3
 });
 
 test('leitor de fatura: datas não viram parcelas e nada é inventado', () => {

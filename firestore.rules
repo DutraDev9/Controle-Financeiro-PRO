@@ -18,6 +18,7 @@ service cloud.firestore {
     }
 
     // Perfil do usuário (sem senha, sem papel/role)
+    // O dono pode apagar o próprio perfil (usado em "Excluir minha conta").
     match /users/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
@@ -25,14 +26,15 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['email', 'name', 'createdAt', 'lastLoginAt']);
       allow update: if (isOwner(uid) || isAdmin())
         && request.resource.data.keys().hasOnly(['email', 'name', 'createdAt', 'lastLoginAt']);
-      allow delete: if isAdmin();
+      allow delete: if isOwner(uid) || isAdmin();
     }
 
     // Dados financeiros: só o dono grava; admin só lê/apaga
+    // O dono pode apagar os próprios dados (usado em "Excluir minha conta").
     match /finance/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow create, update: if isOwner(uid);
-      allow delete: if isAdmin();
+      allow delete: if isOwner(uid) || isAdmin();
     }
 
     // Lista de admins: o próprio usuário só consegue saber se ELE é admin; ninguém grava pelo app

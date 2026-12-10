@@ -8,7 +8,7 @@ import {
   signInWithPopup, signInWithRedirect, getRedirectResult, signInWithEmailAndPassword,
   createUserWithEmailAndPassword, sendPasswordResetEmail, sendEmailVerification, updateProfile,
   updatePassword, reauthenticateWithCredential, reauthenticateWithPopup, linkWithCredential,
-  EmailAuthProvider, onAuthStateChanged, signOut
+  EmailAuthProvider, onAuthStateChanged, signOut, deleteUser
 } from 'firebase/auth';
 import {
   doc, getDoc, setDoc, getDocs, updateDoc, deleteDoc, collection, serverTimestamp
@@ -18,7 +18,7 @@ import {
   DEFAULT_CATEGORIES, MAX_INSTALLMENTS_FORM, formatInputCurrency, centsToMasked, parseMaskedToCents,
   formatBRL, maskedPreview, clampDay, ym, addMonths, diffMonths, isValidMonth, monthLabel, parseLocalDate,
   todayISO, firstInvoiceMonth, summarize, emptyFinance, sanitizeFinance, migrateLegacy,
-  parseInvoiceText
+  parseInvoiceText, availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
 } from './lib/finance';
 import { extractPdfText } from './lib/pdf';
 
@@ -362,12 +362,14 @@ export default function App() {
     }
   };
 
-  const handleResetPassword = async () => {
+  // Tela própria de recuperação de senha (tela "reset"): e-mail + envio do link.
+  const handleResetPassword = async (e) => {
+    if (e) e.preventDefault();
     setAuthError('');
     setAuthInfo('');
     const email = authEmail.trim().toLowerCase();
     if (!email) {
-      setAuthError('Digite seu e-mail no campo acima e clique de novo em "Esqueci minha senha".');
+      setAuthError('Digite seu e-mail para receber o link de redefinição.');
       return;
     }
     try {
@@ -592,6 +594,64 @@ export default function App() {
   };
 
   // ==========================================
+  // EXCLUIR CONTA (login + dados financeiros)
+  // ==========================================
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [delPw, setDelPw] = useState('');
+  const [delMsg, setDelMsg] = useState({ type: '', text: '' });
+  const [delBusy, setDelBusy] = useState(false);
+
+  const openDeleteAccount = () => {
+    setDelPw('');
+    setDelMsg({ type: '', text: '' });
+    setShowDeleteAccount(true);
+  };
+
+  const handleDeleteAccount = async (e) => {
+    e.preventDefault();
+    const fbUser = auth.currentUser;
+    if (!fbUser || delBusy) return;
+    setDelMsg({ type: '', text: '' });
+    if (user.hasPassword && !delPw) {
+      setDelMsg({ type: 'error', text: 'Digite sua senha atual para confirmar a exclusão.' });
+      return;
+    }
+    setDelBusy(true);
+    try {
+      // O Firebase exige login recente para excluir a conta: confirma a identidade.
+      if (user.hasPassword) {
+        await reauthenticateWithCredential(fbUser, EmailAuthProvider.credential(fbUser.email, delPw));
+      } else {
+        await reauthenticateWithPopup(fbUser, googleProvider);
+      }
+      // Zera os dados (gravação permitida ao dono) e tenta apagar os documentos
+      // (apagar o documento exige as regras atualizadas publicadas — ver firestore.rules).
+      try {
+        await setDoc(doc(db, 'finance', fbUser.uid), { ...emptyFinance(), updatedAt: serverTimestamp() });
+      } catch (_) {}
+      try {
+        await deleteDoc(doc(db, 'finance', fbUser.uid));
+      } catch (_) {}
+      try {
+        await deleteDoc(doc(db, 'users', fbUser.uid));
+      } catch (_) {}
+      try {
+        localStorage.removeItem(`cf_migrated_${fbUser.uid}`);
+      } catch (_) {}
+      await deleteUser(fbUser);
+      dirtyRef.current = false;
+      setShowDeleteAccount(false);
+      setShowPassword(false);
+      await handleLogout();
+      setAuthInfo('Conta excluída. Seus dados foram apagados.');
+    } catch (err) {
+      setDelMsg({ type: 'error', text: authErrorMessage(err) });
+    } finally {
+      setDelBusy(false);
+    }
+  };
+
+  // ==========================================
   // PAINEL ADMIN (papel vem de admins/{uid} no Firestore, validado pelas regras)
   // ==========================================
   const [adminUsers, setAdminUsers] = useState([]);
@@ -676,6 +736,26 @@ export default function App() {
       }),
     [finance, viewMonth, nowMonth]
   );
+
+  // Relatórios: gastos do mês por categoria + evolução dos últimos 6 meses
+  const reports = useMemo(() => {
+    const byCategory = spendingByCategory(summary.visible);
+    const months = monthlyTotals({
+      fixedExpenses: finance.fixedExpenses,
+      expenses: finance.expenses,
+      cards: finance.cards,
+      salaryCents: finance.salaryCents,
+      toMonth: viewMonth,
+      nowMonth
+    });
+    return {
+      byCategory,
+      months,
+      maxCategory: Math.max(0, ...byCategory.map((c) => c.cents)),
+      maxMonth: Math.max(0, ...months.map((m) => m.total)),
+      totalCategory: byCategory.reduce((acc, c) => acc + c.cents, 0)
+    };
+  }, [summary, finance, viewMonth, nowMonth]);
 
   const allCategories = useMemo(() => {
     const merged = [...DEFAULT_CATEGORIES];
@@ -803,6 +883,12 @@ export default function App() {
 
     const date = parseLocalDate(form.date) || new Date();
     const extra = form.multi && form.multiText.trim() ? `, ${form.multiText.trim()}` : '';
+    const isCreditForLimit = form.method === 'credit' && formCard;
+    if (isCreditForLimit) {
+      // O valor total da compra (todas as parcelas) compromete o limite do cartão.
+      const limitErr = creditLimitError(formCard, finance.expenses, nowMonth, cents);
+      if (limitErr) return setFormError(limitErr);
+    }
     const expense = {
       id: newId('exp'),
       what: `${form.what.trim()}${extra}`,
@@ -826,10 +912,12 @@ export default function App() {
   // ==========================================
   const [editId, setEditId] = useState(null);
   const [edit, setEditState] = useState(null);
+  const [editError, setEditError] = useState('');
   const setE = (patch) => setEditState((s) => ({ ...s, ...patch }));
 
   const openEdit = (exp) => {
     setEditId(exp.id);
+    setEditError('');
     setEditState({
       what: exp.what,
       where: exp.where,
@@ -844,10 +932,17 @@ export default function App() {
 
   const handleSaveEdit = (e) => {
     e.preventDefault();
+    setEditError('');
     const cents = parseMaskedToCents(edit.amount);
     if (cents <= 0 || !isValidMonth(edit.startMonth)) return;
     const isCredit = edit.method === 'credit';
     if (isCredit && !finance.cards.some((c) => c.id === edit.cardId)) return;
+    if (isCredit) {
+      // Na edição, o valor antigo do gasto não conta no limite usado.
+      const card = finance.cards.find((c) => c.id === edit.cardId);
+      const limitErr = creditLimitError(card, finance.expenses, nowMonth, cents, editId);
+      if (limitErr) return setEditError(limitErr);
+    }
     update((f) => ({
       ...f,
       expenses: f.expenses.map((x) =>
@@ -967,10 +1062,16 @@ export default function App() {
       cardId,
       installments: item.totalInstallments,
       startMonth: addMonths(viewMonth, -(item.currentInstallment - 1)),
-      purchaseDate: null
+      purchaseDate: null,
+      // Data da linha na fatura (ex.: "01/11") — entra na chave de dedup.
+      invoiceDate: item.date || null
     }));
     update((f) => {
-      const key = (x) => `${x.cardId}|${x.what}|${x.amountCents}|${x.startMonth}|${x.installments}`;
+      // A chave inclui a data da fatura: o mesmo gasto em meses diferentes não
+      // é tratado como duplicata. Itens idênticos no MESMO lote não são
+      // comparados entre si (só com o que já existe), então duas cobranças
+      // iguais no mesmo dia — ex.: 2x R$ 7,70 em 01/11 — entram as duas.
+      const key = (x) => `${x.cardId}|${x.what}|${x.amountCents}|${x.startMonth}|${x.installments}|${x.invoiceDate || ''}`;
       const existing = new Set(f.expenses.map(key));
       return { ...f, expenses: [...imported.filter((x) => !existing.has(key(x))), ...f.expenses] };
     });
@@ -1022,6 +1123,7 @@ export default function App() {
             </div>
           </div>
 
+          {authMode !== 'reset' && (
           <div className="grid grid-cols-2 gap-2 p-1 bg-[#090d16] rounded-xl mb-6 border border-slate-800">
             {[
               ['login', 'Entrar'],
@@ -1043,6 +1145,7 @@ export default function App() {
               </button>
             ))}
           </div>
+          )}
 
           {authError && (
             <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
@@ -1057,6 +1160,28 @@ export default function App() {
             </div>
           )}
 
+          {authMode === 'reset' ? (
+            <form onSubmit={handleResetPassword} className="space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-white mb-1">Recuperar senha</h2>
+                <p className="text-xs text-slate-400">Digite o e-mail da conta e enviaremos um link para criar uma nova senha.</p>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">E-mail</label>
+                <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="seuemail@exemplo.com" autoComplete="email" className={INPUT + ' !py-2.5 !text-sm'} />
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-lg shadow-emerald-600/20 cursor-pointer"
+              >
+                {authBusy ? 'Aguarde…' : 'Enviar link de redefinição'}
+              </button>
+              <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthInfo(''); }} className="w-full py-2 text-xs text-slate-400 hover:text-white transition cursor-pointer">
+                Voltar para o login
+              </button>
+            </form>
+          ) : (
           <form onSubmit={authMode === 'login' ? handleLogin : handleRegister} className="space-y-4">
             {authMode === 'register' && (
               <div>
@@ -1072,7 +1197,7 @@ export default function App() {
               <label className="block text-xs text-slate-400 mb-1.5">Senha {authMode === 'register' && '(mín. 6 caracteres)'}</label>
               <input type="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="••••••••" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} className={INPUT + ' !py-2.5 !text-sm'} />
               {authMode === 'login' && (
-                <button type="button" onClick={handleResetPassword} className="mt-2 text-[11px] text-emerald-400 hover:text-emerald-300 cursor-pointer">
+                <button type="button" onClick={() => { setAuthMode('reset'); setAuthError(''); setAuthInfo(''); }} className="mt-2 text-[11px] text-emerald-400 hover:text-emerald-300 cursor-pointer">
                   Esqueci minha senha
                 </button>
               )}
@@ -1085,7 +1210,10 @@ export default function App() {
               {authBusy ? 'Aguarde…' : authMode === 'login' ? 'Entrar' : 'Criar conta'}
             </button>
           </form>
+          )}
 
+          {authMode !== 'reset' && (
+          <>
           <div className="my-5 flex items-center gap-3">
             <div className="h-px bg-slate-800 flex-1" />
             <span className="text-[11px] text-slate-500 uppercase tracking-wider">ou</span>
@@ -1101,6 +1229,8 @@ export default function App() {
             <GoogleIcon />
             <span>Continuar com Google</span>
           </button>
+          </>
+          )}
         </div>
       </Screen>
     );
@@ -1497,6 +1627,72 @@ export default function App() {
               </div>
             </div>
 
+            {/* RELATÓRIOS */}
+            <div className={PANEL}>
+              <div className="flex items-center gap-2 mb-4">
+                <TrendingDown className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-white">Relatórios</h2>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {/* Gastos por categoria no mês exibido */}
+                <div>
+                  <h3 className="text-xs font-bold text-slate-300 mb-1">Gastos por categoria — {monthLabel(viewMonth)}</h3>
+                  <p className="text-[11px] text-slate-500 mb-3">Soma da parcela do mês de cada gasto. Total: {formatBRL(reports.totalCategory)}</p>
+                  {reports.byCategory.length === 0 ? (
+                    <p className="text-xs text-slate-500">Nenhum gasto neste mês.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {reports.byCategory.map((c) => (
+                        <div key={c.category}>
+                          <div className="flex items-center justify-between text-xs mb-1">
+                            <span className="text-slate-300">{c.category}</span>
+                            <span className="font-bold text-white">{formatBRL(c.cents)}</span>
+                          </div>
+                          <div className="h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-500"
+                              style={{ width: `${reports.maxCategory ? Math.max(4, (c.cents / reports.maxCategory) * 100) : 0}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {/* Evolução dos últimos 6 meses */}
+                <div>
+                  <h3 className="text-xs font-bold text-slate-300 mb-1">Evolução — últimos 6 meses</h3>
+                  <p className="text-[11px] text-slate-500 mb-3 flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-block w-2.5 h-2.5 rounded-sm bg-blue-500" /> Despesas fixas
+                    <span className="inline-block w-2.5 h-2.5 rounded-sm bg-amber-500 ml-2" /> Parcelas e gastos do mês
+                  </p>
+                  {reports.maxMonth === 0 ? (
+                    <p className="text-xs text-slate-500">Nenhum gasto registrado no período.</p>
+                  ) : (
+                    <div className="flex items-end gap-2 h-40">
+                      {reports.months.map((m) => {
+                        const barH = reports.maxMonth ? Math.max(4, Math.round((m.total / reports.maxMonth) * 120)) : 0;
+                        const fixedH = m.total ? Math.round((m.fixed / m.total) * barH) : 0;
+                        const instH = Math.max(0, barH - fixedH);
+                        return (
+                          <div key={m.month} className="flex-1 flex flex-col items-center justify-end gap-1 min-w-0">
+                            <span className="text-[10px] font-bold text-white whitespace-nowrap">{formatBRL(m.total)}</span>
+                            <div className="w-full max-w-[44px] rounded-t-md overflow-hidden flex flex-col-reverse" style={{ height: `${barH}px` }}>
+                              <div className="bg-blue-500 w-full" style={{ height: `${fixedH}px` }} title={`Despesas fixas: ${formatBRL(m.fixed)}`} />
+                              <div className="bg-amber-500 w-full" style={{ height: `${instH}px` }} title={`Parcelas e gastos: ${formatBRL(m.installments)}`} />
+                            </div>
+                            <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                              {m.label.split(' ')[0].slice(0, 3)}/{m.month.slice(2, 4)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* GERENCIAR CARTÕES */}
             {isEditingCards && (
               <div className="bg-[#0f172a] border border-purple-500/40 rounded-2xl p-5 shadow-xl">
@@ -1640,6 +1836,9 @@ export default function App() {
                             </div>
                           </div>
                           {invoiceHint && <p className="text-[11px] text-purple-200">{invoiceHint}</p>}
+                          <p className="text-[11px] text-purple-200">
+                            Limite disponível: <strong className="text-white">{formatBRL(availableLimitCents(formCard, finance.expenses, nowMonth))}</strong>
+                          </p>
                         </>
                       ) : (
                         <p className="text-[11px] text-purple-200">Cadastre um cartão em “Cartões de Crédito → Editar” para lançar no crédito.</p>
@@ -1827,6 +2026,12 @@ export default function App() {
                 <p className="text-[11px] text-amber-300">Cadastre um cartão antes de usar o crédito.</p>
               )
             )}
+            {editError && (
+              <p className="text-[11px] text-rose-300 flex items-start gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{editError}</span>
+              </p>
+            )}
             <div className="flex items-center justify-end gap-2 pt-3">
               <button type="button" onClick={() => setEditId(null)} className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition cursor-pointer">Cancelar</button>
               <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition cursor-pointer">Salvar alterações</button>
@@ -1912,6 +2117,47 @@ export default function App() {
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowPassword(false)} className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer">Fechar</button>
               <button type="submit" disabled={pwBusy} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-bold text-white cursor-pointer">{pwBusy ? 'Salvando…' : 'Salvar senha'}</button>
+            </div>
+          </form>
+          <div className="mt-5 pt-4 border-t border-rose-500/30">
+            <p className="text-xs font-bold text-rose-400 mb-1">Zona de risco</p>
+            <p className="text-[11px] text-slate-400 mb-3">Excluir a conta apaga seu login e todos os dados financeiros (salário, cartões, gastos e despesas fixas). Não dá para desfazer.</p>
+            <button type="button" onClick={() => { setShowPassword(false); openDeleteAccount(); }} className="px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-xs font-bold text-rose-400 transition cursor-pointer">
+              Excluir minha conta
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* EXCLUIR CONTA */}
+      {showDeleteAccount && (
+        <Modal onClose={() => setShowDeleteAccount(false)} maxW="max-w-sm" border="border-rose-500/40">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2"><Trash2 className="w-4 h-4 text-rose-400" /><span>Excluir minha conta</span></h3>
+            <button type="button" onClick={() => setShowDeleteAccount(false)} className="text-slate-400 hover:text-white cursor-pointer"><X className="w-4 h-4" /></button>
+          </div>
+          <p className="text-xs text-slate-300 mb-3 leading-relaxed">
+            Isso apaga <strong className="text-white">permanentemente</strong> sua conta de login ({user.email}) e
+            todos os seus dados: salário, cartões, gastos e despesas fixas. Não dá para desfazer.
+          </p>
+          {delMsg.text && (
+            <div className={`mb-3 p-3 rounded-xl border text-xs flex items-start gap-2 ${delMsg.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/10 border-rose-500/30 text-rose-300'}`}>
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{delMsg.text}</span>
+            </div>
+          )}
+          <form onSubmit={handleDeleteAccount} className="space-y-3">
+            {user.hasPassword ? (
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Digite sua senha atual para confirmar</label>
+                <input type="password" value={delPw} onChange={(e) => setDelPw(e.target.value)} autoComplete="current-password" className={INPUT} disabled={delBusy} autoFocus />
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400">Sua conta entra pelo Google. Vamos pedir a confirmação do Google para concluir a exclusão.</p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowDeleteAccount(false)} className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer">Cancelar</button>
+              <button type="submit" disabled={delBusy} className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-xs font-bold text-white cursor-pointer">{delBusy ? 'Excluindo…' : 'Excluir definitivamente'}</button>
             </div>
           </form>
         </Modal>
