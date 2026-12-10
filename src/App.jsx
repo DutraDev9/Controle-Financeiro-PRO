@@ -2140,7 +2140,10 @@ export default function App() {
                   <div key={item.id} className="flex items-center justify-between gap-2 text-xs border-b border-slate-800/70 pb-2 last:border-0 last:pb-0">
                     <div className="min-w-0">
                       <p className="font-semibold text-white truncate">{item.what}</p>
-                      <p className="text-[11px] text-slate-400">Parcela {item.currentInstallment}/{item.totalInstallments} de {formatBRL(item.installmentCents)} · {monthShort(pdfModal.invoiceMonth || viewMonth)}</p>
+                      <p className="text-[11px] text-slate-400">Parcela {item.currentInstallment}/{item.totalInstallments} de {formatBRL(item.installmentCents)} · {monthShort(pdfModal.invoiceMonth || viewMonth)}{item.collapsed ? ` · ${item.totalInstallments}x agrupadas em um gasto` : ''}</p>
+                      {item.refundCents ? (
+                        <p className="text-[11px] text-emerald-300">Reembolso de {formatBRL(item.refundCents)} abatido (total {formatBRL(item.refundTotalCents)} → líquido {formatBRL(item.totalCents)}).</p>
+                      ) : null}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-bold text-purple-300">{formatBRL(item.totalCents)}</span>

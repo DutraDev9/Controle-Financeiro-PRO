@@ -544,6 +544,148 @@ export const detectInvoiceMonth = (rawText, now = new Date()) => {
 export const invoiceStartMonth = (invoiceMonth, currentInstallment) =>
   addMonths(invoiceMonth, -(Math.max(1, parseInt(currentInstallment, 10) || 1) - 1));
 
+// ---------- Colapso de parcelas da mesma compra ----------
+
+const normalizeInvoiceName = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// O Mercado Pago imprime UMA compra parcelada como N linhas na fatura —
+// mesma data, mesmo nome, mesmo valor de parcela, "Parcela 1 de N" até
+// "Parcela N de N". Sem colapso, cada linha virava um gasto separado de Nx
+// e o limite "em uso" explodia (ex.: 18 linhas de R$ 393,33 viraram 18
+// gastos de 18x, R$ 71.083,73 de restante a pagar numa fatura de R$ 1.141,71).
+// Regra: agrupa por (data, nome, N) e só colapsa quando o grupo tem
+// EXATAMENTE as parcelas 1..N, com valores iguais (a 1ª pode diferir alguns
+// centavos por arredondamento). Conjunto incompleto (ex.: só 2/5 e 3/5) ou
+// valores divergentes não colapsa — cada linha continua sendo um gasto.
+// O item colapsado soma os valores das linhas (total exato da compra) e a
+// 1ª parcela cai no mês da fatura (currentInstallment = 1).
+export const collapseInstallmentLines = (items) => {
+  const groups = new Map();
+  items.forEach((item, idx) => {
+    if (item.totalInstallments < 2) return;
+    const key = `${item.date}|${normalizeInvoiceName(item.what)}|${item.totalInstallments}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ item, idx });
+  });
+  const collapsedAt = new Map();
+  const skip = new Set();
+  for (const group of groups.values()) {
+    const n = group[0].item.totalInstallments;
+    const numbers = group
+      .map((g) => g.item.currentInstallment)
+      .sort((a, b) => a - b);
+    const complete = group.length === n && numbers.every((v, i) => v === i + 1);
+    if (!complete) continue;
+    const values = group.map((g) => g.item.installmentCents);
+    if (Math.max(...values) - Math.min(...values) > 100) continue; // valores divergentes: não é a mesma compra
+    const first = group.find((g) => g.item.currentInstallment === 1).item;
+    const longest = group.reduce(
+      (a, b) => (b.item.what.length > a.what.length ? b.item : a),
+      group[0].item
+    );
+    collapsedAt.set(group[0].idx, {
+      ...first,
+      what: longest.what,
+      installmentCents: first.installmentCents,
+      totalCents: values.reduce((a, v) => a + v, 0),
+      currentInstallment: 1,
+      totalInstallments: n,
+      collapsed: true
+    });
+    group.forEach((g) => {
+      if (g.idx !== group[0].idx) skip.add(g.idx);
+    });
+  }
+  return items.map((item, idx) => collapsedAt.get(idx) || item).filter((_, idx) => !skip.has(idx));
+};
+
+// ---------- Abatimento de reembolso na compra reembolsada ----------
+
+// Quando um crédito casa com uma compra (mesmo nome e valor próximo ao
+// total), a compra foi reembolsada: as parcelas futuras dela NÃO existem
+// como compromisso (o banco cancela o plano). O crédito é abatido do total
+// da compra e o que sobra vira um gasto único no mês da fatura.
+// Ex.: compra 18x total R$ 7.080,00 + reembolso R$ 7.044,60 (99,5%) ->
+// gasto único de R$ 35,40 em dez/2026; as 17 parcelas futuras somem.
+// Se o crédito cobre o total (líquido <= 0), a compra some da importação.
+// Reembolso parcial (menos de 90% do total) NÃO abate: o plano continua e
+// o crédito fica só na prévia, como antes — num reembolso parcial o banco
+// não cancela as parcelas futuras, só abate o valor na fatura do mês.
+const REFUND_MATCH_MIN = 0.9;
+const REFUND_MATCH_MAX = 1.05;
+
+const stripRefundWords = (name) =>
+  normalizeInvoiceName(name)
+    .split(/[^a-z0-9*]+/)
+    .filter(
+      (w) =>
+        w &&
+        !['reembolso', 'estorno', 'devolucao', 'devolvido', 'devolvida', 'credito', 'pagamento', 'ajuste'].includes(w)
+    )
+    .join(' ');
+
+const namesMatch = (a, b) => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length < 8 || b.length < 8) return false;
+  return a.includes(b) || b.includes(a);
+};
+
+// Devolve { items, credits }: créditos aplicados somem da lista (já estão
+// abatidos no gasto) e os demais continuam só na prévia.
+export const applyRefundsToItems = (items, credits) => {
+  const pairs = [];
+  credits.forEach((credit, ci) => {
+    const cname = stripRefundWords(credit.what);
+    items.forEach((item, ii) => {
+      if (!namesMatch(cname, normalizeInvoiceName(item.what))) return;
+      const ratio = credit.amountCents / (item.totalCents || 1);
+      if (ratio >= REFUND_MATCH_MIN && ratio <= REFUND_MATCH_MAX) {
+        pairs.push({ ci, ii, diff: Math.abs(ratio - 1) });
+      }
+    });
+  });
+  pairs.sort((a, b) => a.diff - b.diff);
+  const assignedCredit = new Set(); // crédito já vinculado a um gasto (um crédito só abate um gasto)
+  const applied = new Map(); // índice do gasto -> { credit, ci }
+  for (const { ci, ii } of pairs) {
+    if (assignedCredit.has(ci) || applied.has(ii)) continue;
+    assignedCredit.add(ci);
+    applied.set(ii, { credit: credits[ci], ci });
+  }
+  const usedCredit = new Set(); // créditos de fato abatidos num gasto que sobreviveu
+  const outItems = [];
+  items.forEach((item, ii) => {
+    const hit = applied.get(ii);
+    if (!hit) {
+      outItems.push(item);
+      return;
+    }
+    const net = item.totalCents - hit.credit.amountCents;
+    if (net <= 0) return; // totalmente reembolsado: o gasto some da importação, mas o crédito continua listado na prévia para conferência
+    usedCredit.add(hit.ci);
+    outItems.push({
+      ...item,
+      totalCents: net,
+      installmentCents: net,
+      currentInstallment: 1,
+      totalInstallments: 1,
+      collapsed: false,
+      refundCents: hit.credit.amountCents,
+      refundTotalCents: item.totalCents,
+      refundWhat: hit.credit.what,
+      refundDate: hit.credit.date || null
+    });
+  });
+  return { items: outItems, credits: credits.filter((_, ci) => !usedCredit.has(ci)) };
+};
+
 export const detectCard = (cards, source, fallbackId = '') => {
   const text = String(source || '').toLowerCase();
   let found = cards.find((c) => text.includes(c.name.toLowerCase()));
@@ -658,5 +800,10 @@ export const parseInvoiceText = (rawText, fileName, cards, fallbackCardId = '') 
     });
   });
 
-  return { cardId, items: items.slice(0, 60), credits: credits.slice(0, 60), invoiceMonth };
+  // Uma compra parcelada pode vir como N linhas (1/N..N/N): colapsa num
+  // único gasto. Depois, um reembolso que casa com uma compra abate o total
+  // dela (as parcelas futuras de uma compra reembolsada não existem).
+  const collapsed = collapseInstallmentLines(items);
+  const applied = applyRefundsToItems(collapsed, credits);
+  return { cardId, items: applied.items.slice(0, 60), credits: applied.credits.slice(0, 60), invoiceMonth };
 };

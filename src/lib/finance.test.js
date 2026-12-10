@@ -187,10 +187,13 @@ test('leitor de fatura: fatura real Mercado Pago nov/2026 — só as 19 compras,
   assert.equal(gal.installmentCents, 55525);
 });
 
-test('leitor de fatura: fatura real Mercado Pago dez/2026 — reembolso é crédito, não gasto', () => {
-  // Trecho fiel da fatura real: o reembolso de R$ 7.044,60 vinha sendo
-  // importado como gasto (valor positivo no PDF, só o nome denuncia).
-  // Consumos R$ 8.186,31 − reembolso R$ 7.044,60 = parte do total R$ 1.141,71.
+test('leitor de fatura: fatura real Mercado Pago dez/2026 — 18x colapsa e reembolso abate o total', () => {
+  // Trecho fiel da fatura real. A compra em 18x vinha como 18 linhas
+  // (1/18..18/18 de R$ 393,33) e cada uma virava um gasto de 18x — o
+  // restante a pagar explodia para R$ 71.083,73. E o reembolso de
+  // R$ 7.044,60 (99,5% do total R$ 7.080,00) abate a compra: sobram
+  // R$ 35,40 em dez/2026 e as parcelas futuras somem.
+  // Consumos R$ 8.186,31 − reembolso R$ 7.044,60 = total R$ 1.141,71.
   const cards = [{ id: 'mp', name: 'Mercado Pago', limitCents: 1122000, closingDay: 5, dueDay: 10 }];
   const texto = [
     'Essa é sua fatura de dezembro de 2026',
@@ -240,20 +243,101 @@ test('leitor de fatura: fatura real Mercado Pago dez/2026 — reembolso é créd
   const { cardId, items, credits, invoiceMonth } = parseInvoiceText(texto, 'fatura-cartao-mercado-pago-2026-12.pdf', cards);
   assert.equal(cardId, 'mp');
   assert.equal(invoiceMonth, '2026-12');
-  // 32 gastos reais (30 do cartão 8825 + 2 do 3914), sem o reembolso
-  assert.equal(items.length, 32);
+  // 15 gastos: 14 compras + a compra 18x colapsada e abatida do reembolso
+  assert.equal(items.length, 15);
   const soma = items.reduce((acc, i) => acc + i.installmentCents, 0);
-  assert.equal(soma, 818631); // R$ 8.186,31, igual aos consumos da fatura
+  assert.equal(soma, 114171); // R$ 1.141,71 = total a pagar da fatura
   assert.ok(!items.some((i) => /reembolso|estorno|devolu/i.test(i.what)));
-  // O reembolso vira crédito, exibido na prévia — nunca gasto
-  assert.equal(credits.length, 1);
-  assert.equal(credits[0].amountCents, 704460); // R$ 7.044,60
-  assert.ok(/reembolso/i.test(credits[0].what));
-  assert.equal(credits[0].date, '16/11');
+  // O crédito foi aplicado na compra: não sobra crédito separado na prévia
+  assert.equal(credits.length, 0);
+  const ml18 = items.filter((i) => i.what === 'MERCADOLIVRE*MERCADOLIVRE' && i.date === '11/11');
+  assert.equal(ml18.length, 1); // as 18 linhas viraram um único gasto
+  assert.equal(ml18[0].totalCents, 3540); // R$ 35,40 líquidos em dez/2026
+  assert.equal(ml18[0].totalInstallments, 1);
+  assert.equal(ml18[0].currentInstallment, 1);
+  assert.equal(ml18[0].installmentCents, 3540);
+  assert.equal(ml18[0].refundCents, 704460); // R$ 7.044,60 abatidos
+  assert.equal(ml18[0].refundTotalCents, 708000); // total da compra R$ 7.080,00
   const gal = items.find((i) => i.what === 'GAL');
   assert.equal(gal.currentInstallment, 3);
   assert.equal(gal.totalInstallments, 4);
   assert.equal(gal.installmentCents, 55525);
+  // Reconciliação: importando como o app faz, dezembro fecha no total da
+  // fatura e o restante a pagar não explode (antes: R$ 71.083,73).
+  const imported = items.map((item, n) => ({
+    id: `pdf-${n}`,
+    what: item.what,
+    amountCents: item.totalCents,
+    paymentMethod: 'credit',
+    cardId,
+    installments: item.totalInstallments,
+    startMonth: invoiceStartMonth(invoiceMonth, item.currentInstallment),
+    purchaseDate: null,
+    invoiceDate: item.date || null
+  }));
+  const s = summarize({
+    fixedExpenses: [], expenses: imported, cards,
+    salaryCents: 254462, viewMonth: '2026-12', nowMonth: '2026-12'
+  });
+  assert.equal(s.monthlyInstallments, 114171); // dez/2026 líquido
+  assert.equal(s.remainingAccumulated, 385862); // R$ 3.858,62, sem as 18x fantasmas
+  assert.equal(s.cardUsage.mp, 385862);
+});
+
+test('leitor de fatura: linhas 1/N..N/N da mesma compra viram um único gasto', () => {
+  const cards = [{ id: 'mp', name: 'Mercado Pago' }];
+  const texto = [
+    'Detalhes de consumo',
+    ...Array.from({ length: 12 }, (_, i) => `10/01 LOJA DOZE Parcela ${i + 1} de 12 R$ 100,00`),
+    '10/01 LOJA CINCO Parcela 2 de 5 R$ 50,00',
+    '10/01 LOJA CINCO Parcela 3 de 5 R$ 50,00',
+    '10/01 PADARIA R$ 7,70',
+    '10/01 PADARIA R$ 7,70'
+  ].join('\n');
+  const { items } = parseInvoiceText(texto, 'fatura.pdf', cards);
+  // 1 (12x colapsada) + 2 (conjunto incompleto 2/5 e 3/5, sem colapso) + 2 (à vista duplicadas)
+  assert.equal(items.length, 5);
+  const doze = items.find((i) => i.what === 'LOJA DOZE');
+  assert.equal(doze.totalInstallments, 12);
+  assert.equal(doze.currentInstallment, 1);
+  assert.equal(doze.installmentCents, 10000);
+  assert.equal(doze.totalCents, 120000); // soma das 12 linhas
+  assert.equal(doze.collapsed, true);
+  const cinco = items.filter((i) => i.what === 'LOJA CINCO');
+  assert.equal(cinco.length, 2); // conjunto incompleto não colapsa
+  assert.deepEqual(cinco.map((i) => i.currentInstallment).sort(), [2, 3]);
+  const padaria = items.filter((i) => i.what === 'PADARIA');
+  assert.equal(padaria.length, 2); // à vista idênticas não são a mesma compra parcelada
+});
+
+test('leitor de fatura: reembolso quase total abate a compra; parcial não abate', () => {
+  const cards = [{ id: 'mp', name: 'Mercado Pago' }];
+  const texto = [
+    'Detalhes de consumo',
+    '05/02 COMPRA SEIS Parcela 1 de 6 R$ 100,00',
+    '06/02 REEMBOLSO COMPRA SEIS R$ 590,00',
+    '07/02 COMPRA DOIS Parcela 1 de 2 R$ 50,00',
+    '08/02 ESTORNO COMPRA DOIS R$ 25,00',
+    '09/02 COMPRA CHEIA R$ 200,00',
+    '10/02 REEMBOLSO COMPRA CHEIA R$ 200,00'
+  ].join('\n');
+  const { items, credits } = parseInvoiceText(texto, 'fatura.pdf', cards);
+  // COMPRA SEIS: reembolso de 98% abate o total -> sobra R$ 10,00 em 1x
+  const seis = items.find((i) => i.what === 'COMPRA SEIS');
+  assert.equal(seis.totalCents, 1000);
+  assert.equal(seis.totalInstallments, 1);
+  assert.equal(seis.installmentCents, 1000);
+  assert.equal(seis.refundCents, 59000);
+  assert.equal(seis.refundTotalCents, 60000);
+  // COMPRA DOIS: reembolso de 50% é parcial -> o plano continua e o crédito fica só na prévia
+  const dois = items.find((i) => i.what === 'COMPRA DOIS');
+  assert.equal(dois.totalCents, 10000);
+  assert.equal(dois.totalInstallments, 2);
+  // COMPRA CHEIA: reembolso de 100% -> o gasto some, mas o crédito continua listado
+  assert.equal(items.some((i) => i.what === 'COMPRA CHEIA'), false);
+  assert.equal(items.length, 2);
+  assert.equal(credits.length, 2);
+  assert.equal(credits.reduce((a, c) => a + c.amountCents, 0), 22500); // 25 + 200
 });
 
 test('leitor de fatura: estorno e valor negativo viram crédito, não gasto', () => {
@@ -267,9 +351,9 @@ test('leitor de fatura: estorno e valor negativo viram crédito, não gasto', ()
     '13/12 DEVOLUÇÃO MERCADO LIVRE R$ 25,00'
   ].join('\n');
   const { items, credits } = parseInvoiceText(texto, 'fatura.pdf', cards);
-  assert.equal(items.length, 1);
-  assert.equal(items[0].what, 'LOJA EXEMPLO');
-  assert.equal(items[0].installmentCents, 10000);
+  // LOJA EXEMPLO foi 100% estornada: o gasto some da importação (nada a
+  // dever) e o estorno continua listado como crédito para conferência
+  assert.equal(items.length, 0);
   assert.equal(credits.length, 3);
   assert.equal(credits.reduce((a, c) => a + c.amountCents, 0), 17500); // 100 + 50 + 25
   assert.ok(credits.every((c) => typeof c.date === 'string' && c.date.length > 0));
