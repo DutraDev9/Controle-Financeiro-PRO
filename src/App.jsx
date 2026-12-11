@@ -1798,15 +1798,15 @@ export default function App() {
                     <input type="text" value={form.where} onChange={(e) => setF({ where: e.target.value })} placeholder="Ex: Aliexpress, Carrefour…" className={INPUT} />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="min-w-0">
                       <label className="block text-[11px] text-slate-400 mb-1">Valor total (R$)</label>
                       <input type="text" inputMode="numeric" value={form.amount} onChange={(e) => setF({ amount: formatInputCurrency(e.target.value) })} placeholder="0,00" className={INPUT + ' font-semibold'} />
                       {form.amount ? <p className="text-[11px] text-emerald-300 mt-1">{maskedPreview(form.amount) || 'R$ 0,00'}</p> : null}
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-[11px] text-slate-400 mb-1">Data da compra</label>
-                      <input type="date" value={form.date} onChange={(e) => setF({ date: e.target.value })} className={INPUT} />
+                      <input type="date" value={form.date} onChange={(e) => setF({ date: e.target.value })} className={INPUT + ' min-w-0'} />
                     </div>
                   </div>
 
