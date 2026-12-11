@@ -35,7 +35,7 @@ const IDLE_WARN_MS = 60 * 1000; // aviso 1 min antes
 const EMAIL_VERIFICATION_ENFORCED_FROM_MS = Date.parse('2026-12-09T17:00:00Z');
 
 const INPUT =
-  'w-full bg-[#090d16] border border-slate-800 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none disabled:opacity-50';
+  'w-full bg-[#090d16] border border-slate-800 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-base sm:text-xs text-white outline-none disabled:opacity-50';
 const PANEL = 'bg-[#0f172a] border border-slate-800/90 rounded-2xl p-5 shadow-lg';
 const PAYMENT_METHODS = [
   { id: 'pix', label: 'Pix' },
@@ -1179,7 +1179,7 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs text-slate-400 mb-1.5">E-mail</label>
-                <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="seuemail@exemplo.com" autoComplete="email" className={INPUT + ' !py-2.5 !text-sm'} />
+                <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="seuemail@exemplo.com" autoComplete="email" className={INPUT + ' !py-2.5 sm:!text-sm'} />
               </div>
               <button
                 type="submit"
@@ -1197,16 +1197,16 @@ export default function App() {
             {authMode === 'register' && (
               <div>
                 <label className="block text-xs text-slate-400 mb-1.5">Seu nome</label>
-                <input type="text" value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Ex: Maria Silva" autoComplete="name" className={INPUT + ' !py-2.5 !text-sm'} />
+                <input type="text" value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Ex: Maria Silva" autoComplete="name" className={INPUT + ' !py-2.5 sm:!text-sm'} />
               </div>
             )}
             <div>
               <label className="block text-xs text-slate-400 mb-1.5">E-mail</label>
-              <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="seuemail@exemplo.com" autoComplete="email" className={INPUT + ' !py-2.5 !text-sm'} />
+              <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="seuemail@exemplo.com" autoComplete="email" className={INPUT + ' !py-2.5 sm:!text-sm'} />
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1.5">Senha {authMode === 'register' && '(mín. 6 caracteres)'}</label>
-              <input type="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="••••••••" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} className={INPUT + ' !py-2.5 !text-sm'} />
+              <input type="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="••••••••" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} className={INPUT + ' !py-2.5 sm:!text-sm'} />
               {authMode === 'login' && (
                 <button type="button" onClick={() => { setAuthMode('reset'); setAuthError(''); setAuthInfo(''); }} className="mt-2 text-[11px] text-emerald-400 hover:text-emerald-300 cursor-pointer">
                   Esqueci minha senha
@@ -1706,7 +1706,7 @@ export default function App() {
 
             {/* GERENCIAR CARTÕES (modal shadcn) */}
             <Dialog open={isCardDialogOpen} onOpenChange={(open) => { setIsCardDialogOpen(open); if (!open) setCardForm(EMPTY_CARD_FORM); }}>
-              <DialogContent className="max-h-[90vh] overflow-y-auto border-purple-500/40 sm:max-w-xl">
+              <DialogContent className="max-h-[85dvh] overflow-y-auto border-purple-500/40 sm:max-w-xl">
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2 text-purple-300">
                     <CreditCard className="w-4 h-4" />
@@ -1806,7 +1806,12 @@ export default function App() {
                     </div>
                     <div className="min-w-0">
                       <label className="block text-[11px] text-slate-400 mb-1">Data da compra</label>
-                      <input type="date" value={form.date} onChange={(e) => setF({ date: e.target.value })} className={INPUT + ' min-w-0 max-w-full !px-3'} style={{ minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} />
+                      {/* O visual (fundo/borda) fica no embrulho com overflow escondido:
+                          o input de data nativo do Safari soma padding por fora dos 100%
+                          e estourava o painel; sem borda/padding próprio, nada sai daqui. */}
+                      <div className="w-full overflow-hidden bg-[#090d16] border border-slate-800 focus-within:border-emerald-500 rounded-xl px-3 py-2">
+                        <input type="date" value={form.date} onChange={(e) => setF({ date: e.target.value })} className="w-full min-w-0 bg-transparent text-base sm:text-xs text-white outline-none" style={{ minWidth: 0 }} />
+                      </div>
                     </div>
                   </div>
 

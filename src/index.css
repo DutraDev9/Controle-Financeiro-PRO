@@ -45,4 +45,13 @@
   input[type='date']::-webkit-calendar-picker-indicator {
     margin-left: 0;
   }
+  /* iOS Safari dá zoom automático ao focar campos com fonte menor que 16px:
+     no celular, todo campo fica com no mínimo 16px; no PC nada muda. */
+  @media (max-width: 639px) {
+    input.text-xs,
+    select.text-xs,
+    textarea.text-xs {
+      font-size: 16px;
+    }
+  }
 }
