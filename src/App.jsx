@@ -1806,7 +1806,7 @@ export default function App() {
                     </div>
                     <div className="min-w-0">
                       <label className="block text-[11px] text-slate-400 mb-1">Data da compra</label>
-                      <input type="date" value={form.date} onChange={(e) => setF({ date: e.target.value })} className={INPUT + ' min-w-0'} />
+                      <input type="date" value={form.date} onChange={(e) => setF({ date: e.target.value })} className={INPUT + ' min-w-0 max-w-full !px-3'} style={{ minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }} />
                     </div>
                   </div>
 

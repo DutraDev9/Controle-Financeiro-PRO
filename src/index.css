@@ -31,4 +31,18 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* O campo de data nativo do Safari ignora min-width e estoura o painel
+     no celular: força largura máxima e box-sizing, e deixa os segmentos
+     da data encolherem. */
+  input[type='date'] {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  input[type='date']::-webkit-datetime-edit {
+    min-width: 0;
+  }
+  input[type='date']::-webkit-calendar-picker-indicator {
+    margin-left: 0;
+  }
 }
