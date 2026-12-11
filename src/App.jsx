@@ -21,6 +21,7 @@ import {
   parseInvoiceText, invoiceStartMonth, availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
 } from './lib/finance';
 import { extractPdfText } from './lib/pdf';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
 
 // ==========================================
 // CONSTANTES E UTILITÁRIOS DE INTERFACE
@@ -790,7 +791,7 @@ export default function App() {
   // ==========================================
   // CARTÕES
   // ==========================================
-  const [isEditingCards, setIsEditingCards] = useState(false);
+  const [isCardDialogOpen, setIsCardDialogOpen] = useState(false);
   const EMPTY_CARD_FORM = { id: null, name: '', limit: '', closing: '1', due: '10' };
   const [cardForm, setCardForm] = useState(EMPTY_CARD_FORM);
 
@@ -811,6 +812,7 @@ export default function App() {
     }));
     if (!cardForm.id) setSelectedCardId(card.id);
     setCardForm(EMPTY_CARD_FORM);
+    setIsCardDialogOpen(false);
   };
 
   const askDeleteCard = (card) => {
@@ -879,7 +881,7 @@ export default function App() {
     if (!form.what.trim()) return setFormError('Informe o que foi gasto.');
     if (cents <= 0) return setFormError('Informe um valor maior que zero.');
     const isCredit = form.method === 'credit';
-    if (isCredit && !formCard) return setFormError('Cadastre um cartão (botão Editar em "Cartões de Crédito") antes de lançar no crédito.');
+    if (isCredit && !formCard) return setFormError('Cadastre um cartão (botão Adicionar em "Cartões de Crédito") antes de lançar no crédito.');
 
     const date = parseLocalDate(form.date) || new Date();
     const extra = form.multi && form.multiText.trim() ? `, ${form.multiText.trim()}` : '';
@@ -1574,9 +1576,9 @@ export default function App() {
                       <CreditCard className="w-4 h-4 text-purple-400" />
                       <h2 className="text-sm font-bold text-white">Cartões de Crédito</h2>
                     </div>
-                    <button type="button" onClick={() => setIsEditingCards(!isEditingCards)} className="text-xs text-purple-400 hover:text-purple-300 flex items-center gap-1 transition cursor-pointer">
-                      <Edit2 className="w-3.5 h-3.5" />
-                      <span>{isEditingCards ? 'Concluir' : 'Editar'}</span>
+                    <button type="button" onClick={() => { setCardForm(EMPTY_CARD_FORM); setIsCardDialogOpen(true); }} className="text-xs text-purple-400 hover:text-purple-300 flex items-center gap-1 transition cursor-pointer">
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Adicionar</span>
                     </button>
                   </div>
 
@@ -1603,7 +1605,7 @@ export default function App() {
                     </>
                   ) : (
                     <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 mb-3 text-xs text-slate-400 text-center">
-                      Nenhum cartão cadastrado. Clique em Editar para adicionar.
+                      Nenhum cartão cadastrado. Clique em Adicionar para cadastrar um.
                     </div>
                   )}
                 </div>
@@ -1702,17 +1704,19 @@ export default function App() {
               </div>
             </div>
 
-            {/* GERENCIAR CARTÕES */}
-            {isEditingCards && (
-              <div className="bg-[#0f172a] border border-purple-500/40 rounded-2xl p-5 shadow-xl">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-sm font-bold text-purple-300 flex items-center gap-2">
+            {/* GERENCIAR CARTÕES (modal shadcn) */}
+            <Dialog open={isCardDialogOpen} onOpenChange={(open) => { setIsCardDialogOpen(open); if (!open) setCardForm(EMPTY_CARD_FORM); }}>
+              <DialogContent className="max-h-[90vh] overflow-y-auto border-purple-500/40 sm:max-w-xl">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-purple-300">
                     <CreditCard className="w-4 h-4" />
-                    <span>Cartões, limites e datas de fechamento/vencimento</span>
-                  </h3>
-                  <button type="button" onClick={() => { setIsEditingCards(false); setCardForm(EMPTY_CARD_FORM); }} className="text-xs text-slate-400 hover:text-white cursor-pointer">Fechar</button>
-                </div>
-                <form onSubmit={handleSaveCard} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+                    Cartões de crédito
+                  </DialogTitle>
+                  <DialogDescription className="text-slate-400">
+                    Adicione um cartão ou edite os limites e as datas de fechamento e vencimento.
+                  </DialogDescription>
+                </DialogHeader>
+                <form onSubmit={handleSaveCard} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <input type="text" value={cardForm.name} onChange={(e) => setCardForm({ ...cardForm, name: e.target.value })} placeholder="Nome (ex: Nubank)" className={INPUT} />
                   <div>
                     <input type="text" inputMode="numeric" value={cardForm.limit} onChange={(e) => setCardForm({ ...cardForm, limit: formatInputCurrency(e.target.value) })} placeholder="Limite total (R$)" className={INPUT} />
@@ -1720,30 +1724,37 @@ export default function App() {
                   </div>
                   <input type="number" min="1" max="31" value={cardForm.closing} onChange={(e) => setCardForm({ ...cardForm, closing: e.target.value })} placeholder="Dia de fechamento" title="Dia de fechamento da fatura" className={INPUT} />
                   <input type="number" min="1" max="31" value={cardForm.due} onChange={(e) => setCardForm({ ...cardForm, due: e.target.value })} placeholder="Dia de vencimento" title="Dia de vencimento da fatura" className={INPUT} />
-                  <button type="submit" className="bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded-xl py-2 px-4 flex items-center justify-center gap-1.5 transition cursor-pointer">
-                    <Plus className="w-4 h-4" />
-                    <span>{cardForm.id ? 'Atualizar cartão' : 'Adicionar cartão'}</span>
-                  </button>
+                  <div className="sm:col-span-2 flex gap-2">
+                    <button type="submit" className="flex-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs rounded-xl py-2 px-4 flex items-center justify-center gap-1.5 transition cursor-pointer">
+                      <Plus className="w-4 h-4" />
+                      <span>{cardForm.id ? 'Atualizar cartão' : 'Adicionar cartão'}</span>
+                    </button>
+                    <button type="button" onClick={() => setIsCardDialogOpen(false)} className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs rounded-xl transition cursor-pointer">
+                      Cancelar
+                    </button>
+                  </div>
                 </form>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {finance.cards.map((c) => (
-                    <div key={c.id} className="bg-[#090d16] border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-bold text-white">{c.name}</p>
-                        <p className="text-[11px] text-slate-400">Limite: {formatBRL(c.limitCents)} • Fecha dia {c.closingDay} / Vence dia {c.dueDay}</p>
+                {finance.cards.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {finance.cards.map((c) => (
+                      <div key={c.id} className="bg-[#090d16] border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-bold text-white">{c.name}</p>
+                          <p className="text-[11px] text-slate-400">Limite: {formatBRL(c.limitCents)} • Fecha dia {c.closingDay} / Vence dia {c.dueDay}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" onClick={() => setCardForm({ id: c.id, name: c.name, limit: centsToMasked(c.limitCents), closing: String(c.closingDay), due: String(c.dueDay) })} className="p-1.5 text-slate-400 hover:text-purple-400 transition cursor-pointer"><Edit2 className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => askDeleteCard(c)} className="p-1.5 text-slate-400 hover:text-rose-400 transition cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button type="button" onClick={() => setCardForm({ id: c.id, name: c.name, limit: centsToMasked(c.limitCents), closing: String(c.closingDay), due: String(c.dueDay) })} className="p-1.5 text-slate-400 hover:text-purple-400 transition cursor-pointer"><Edit2 className="w-3.5 h-3.5" /></button>
-                        <button type="button" onClick={() => askDeleteCard(c)} className="p-1.5 text-slate-400 hover:text-rose-400 transition cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                    ))}
+                  </div>
+                )}
+              </DialogContent>
+            </Dialog>
 
             {/* LINHA CENTRAL */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* NOVO GASTO */}
               <div className={PANEL + ' lg:col-span-4 min-w-0'}>
                 <div className="flex items-center justify-between mb-4">
@@ -1850,7 +1861,7 @@ export default function App() {
                           </p>
                         </>
                       ) : (
-                        <p className="text-[11px] text-purple-200">Cadastre um cartão em “Cartões de Crédito → Editar” para lançar no crédito.</p>
+                        <p className="text-[11px] text-purple-200">Cadastre um cartão em “Cartões de Crédito → Adicionar” para lançar no crédito.</p>
                       )}
                     </div>
                   )}
