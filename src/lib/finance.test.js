@@ -5,7 +5,8 @@ import {
   ym, addMonths, diffMonths, installmentAt, paidBefore, firstInvoiceMonth,
   expenseState, summarize, migrateLegacy, sanitizeFinance, parseInvoiceText, detectInvoiceMonth,
   invoiceStartMonth, monthShort, emptyFinance,
-  availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
+  availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals,
+  isAllowedEmailDomain
 } from './finance.js';
 
 test('dinheiro: máscara em reais (o que digita é reais, vírgula só p/ centavos)', () => {
@@ -487,4 +488,26 @@ test('fatura: parcelas contam a partir do mês da fatura, não do mês exibido',
   assert.equal(expenseState(galExp, '2026-12').currentInstallment, 3);
   assert.equal(expenseState(galExp, '2027-01').currentInstallment, 4);
   assert.equal(expenseState(galExp, '2027-02').status, 'paid');
+});
+
+test('cadastro: só e-mail de provedor conhecido', () => {
+  // Provedores conhecidos passam
+  assert.equal(isAllowedEmailDomain('fulano@gmail.com'), true);
+  assert.equal(isAllowedEmailDomain('FULANO@GMAIL.COM'), true);
+  assert.equal(isAllowedEmailDomain('  fulano@outlook.com.br  '), true);
+  assert.equal(isAllowedEmailDomain('fulano@hotmail.com'), true);
+  assert.equal(isAllowedEmailDomain('fulano@live.com'), true);
+  assert.equal(isAllowedEmailDomain('fulano@yahoo.com.br'), true);
+  assert.equal(isAllowedEmailDomain('fulano@icloud.com'), true);
+  assert.equal(isAllowedEmailDomain('fulano@proton.me'), true);
+  assert.equal(isAllowedEmailDomain('fulano@uol.com.br'), true);
+  // Domínio inventado ou temporário não passa
+  assert.equal(isAllowedEmailDomain('teste@falso.com'), false);
+  assert.equal(isAllowedEmailDomain('teste@qualquercoisa.xyz'), false);
+  assert.equal(isAllowedEmailDomain('teste@exemplo.com'), false);
+  assert.equal(isAllowedEmailDomain('teste@10minutemail.com'), false);
+  assert.equal(isAllowedEmailDomain('teste@tempmail.com'), false);
+  assert.equal(isAllowedEmailDomain('sem-arroba'), false);
+  assert.equal(isAllowedEmailDomain(''), false);
+  assert.equal(isAllowedEmailDomain(null), false);
 });

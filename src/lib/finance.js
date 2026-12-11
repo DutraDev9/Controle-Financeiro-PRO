@@ -17,6 +17,32 @@ export const MAX_INSTALLMENTS = 48;
 // Máximo de parcelas oferecido nos formulários (criação e edição unificados).
 export const MAX_INSTALLMENTS_FORM = 24;
 
+// ---------- E-mail ----------
+
+// Cadastro só aceita e-mail de provedor conhecido (Gmail, Outlook, Yahoo...).
+// E-mail de domínio inventado (ex.: teste@falso.com) nem cria a conta:
+// o Firebase aceitaria qualquer endereço com sintaxe válida, e a conta
+// ficaria parada sem verificação. Login e Google não passam por aqui,
+// então contas que já existem continuam entrando normalmente.
+export const ALLOWED_EMAIL_DOMAINS = [
+  'gmail.com', 'googlemail.com',
+  'outlook.com', 'outlook.com.br',
+  'hotmail.com', 'hotmail.com.br',
+  'live.com', 'live.com.br',
+  'msn.com',
+  'yahoo.com', 'yahoo.com.br',
+  'icloud.com', 'me.com', 'mac.com',
+  'proton.me', 'protonmail.com',
+  'aol.com',
+  'uol.com.br', 'bol.com.br', 'terra.com.br', 'ig.com.br', 'globo.com',
+  'gmx.com', 'mail.com', 'zoho.com', 'yandex.com', 'tutanota.com'
+];
+
+export const isAllowedEmailDomain = (email) => {
+  const domain = String(email || '').trim().toLowerCase().split('@').pop();
+  return ALLOWED_EMAIL_DOMAINS.includes(domain);
+};
+
 // ---------- Dinheiro ----------
 
 // REGRA: o que o usuário digita é o valor em REAIS. A vírgula separa os

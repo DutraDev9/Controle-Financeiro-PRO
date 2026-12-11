@@ -18,7 +18,8 @@ import {
   DEFAULT_CATEGORIES, MAX_INSTALLMENTS_FORM, formatInputCurrency, centsToMasked, parseMaskedToCents,
   formatBRL, maskedPreview, clampDay, ym, addMonths, diffMonths, isValidMonth, monthLabel, monthShort, parseLocalDate,
   todayISO, firstInvoiceMonth, summarize, emptyFinance, sanitizeFinance, migrateLegacy,
-  parseInvoiceText, invoiceStartMonth, availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals
+  parseInvoiceText, invoiceStartMonth, availableLimitCents, creditLimitError, spendingByCategory, monthlyTotals,
+  isAllowedEmailDomain
 } from './lib/finance';
 import { extractPdfText } from './lib/pdf';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
@@ -264,6 +265,10 @@ export default function App() {
     }
     if (authPassword.length < 6) {
       setAuthError('A senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
+    if (!isAllowedEmailDomain(email)) {
+      setAuthError('Use um e-mail válido do Gmail, Outlook, Hotmail, Yahoo, iCloud ou outro provedor conhecido.');
       return;
     }
     setAuthBusy(true);
