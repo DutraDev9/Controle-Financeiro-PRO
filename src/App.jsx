@@ -396,7 +396,7 @@ export default function App() {
   const [viewMode, setViewMode] = useState('preview'); // 'preview' | 'admin'
   const [viewUid, setViewUid] = useState(null); // admin vendo dados de outro usuário (somente leitura)
   const [viewMonth, setViewMonth] = useState(ym());
-  const [confirm, setConfirm] = useState(null); // { title, message, confirmLabel, onConfirm }
+  const [confirm, setConfirm] = useState(null); // { title, message, confirmLabel, onConfirm, onCancel? }
   const [idleWarning, setIdleWarning] = useState(false);
 
   // ==========================================
@@ -822,6 +822,10 @@ export default function App() {
 
   const askDeleteCard = (card) => {
     const used = finance.expenses.filter((e) => e.cardId === card.id).length;
+    // Fecha o modal de cartões antes de abrir a confirmação: com os dois
+    // overlays escuros empilhados o fundo ficava todo preto e o Radix
+    // bloqueava os cliques fora dele, travando os botões da confirmação.
+    setIsCardDialogOpen(false);
     setConfirm({
       title: `Excluir cartão ${card.name}`,
       message: used
@@ -835,7 +839,9 @@ export default function App() {
           expenses: f.expenses.filter((e) => e.cardId !== card.id)
         }));
         if (cardForm.id === card.id) setCardForm(EMPTY_CARD_FORM);
-      }
+        setIsCardDialogOpen(true);
+      },
+      onCancel: () => setIsCardDialogOpen(true)
     });
   };
 
@@ -2261,11 +2267,11 @@ export default function App() {
 
       {/* CONFIRMAÇÃO GENÉRICA */}
       {confirm && (
-        <Modal onClose={() => setConfirm(null)} maxW="max-w-sm" border="border-rose-500/40">
+        <Modal onClose={() => { const c = confirm; setConfirm(null); c.onCancel?.(); }} maxW="max-w-sm" border="border-rose-500/40">
           <h3 className="text-sm font-bold text-white mb-2">{confirm.title}</h3>
           <p className="text-xs text-slate-300 mb-5 leading-relaxed">{confirm.message}</p>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setConfirm(null)} className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer">Cancelar</button>
+            <button type="button" onClick={() => { const c = confirm; setConfirm(null); c.onCancel?.(); }} className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer">Cancelar</button>
             <button type="button" onClick={() => { const fn = confirm.onConfirm; setConfirm(null); fn(); }} className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer">{confirm.confirmLabel || 'Confirmar'}</button>
           </div>
         </Modal>
