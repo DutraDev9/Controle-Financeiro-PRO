@@ -35,6 +35,10 @@ const IDLE_WARN_MS = 60 * 1000; // aviso 1 min antes
 // Contas criadas antes continuam entrando normalmente.
 const EMAIL_VERIFICATION_ENFORCED_FROM_MS = Date.parse('2026-12-09T17:00:00Z');
 
+// Primeiro login com Google: por 10 minutos após a criação da conta,
+// mostra o card para definir uma senha antes do painel.
+const FIRST_PASSWORD_WINDOW_MS = 10 * 60 * 1000;
+
 const INPUT =
   'w-full bg-[#090d16] border border-slate-800 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-base sm:text-xs text-white outline-none disabled:opacity-50';
 const PANEL = 'bg-[#0f172a] border border-slate-800/90 rounded-2xl p-5 shadow-lg';
@@ -596,6 +600,49 @@ export default function App() {
       fail(authErrorMessage(err));
     } finally {
       setPwBusy(false);
+    }
+  };
+
+  // ==========================================
+  // DEFINIR SENHA NO PRIMEIRO LOGIN COM GOOGLE
+  // ==========================================
+  // Conta nova criada com Google (sem senha): mostra um card antes do painel
+  // pedindo para criar a senha, para a pessoa também poder entrar com
+  // e-mail e senha sem precisar do pop-up do Google toda vez.
+  const [firstPw, setFirstPw] = useState({ next: '', confirm: '' });
+  const [firstPwMsg, setFirstPwMsg] = useState({ type: '', text: '' });
+  const [firstPwBusy, setFirstPwBusy] = useState(false);
+  const [firstPwDismissed, setFirstPwDismissed] = useState(false);
+
+  const handleFirstPassword = async (e) => {
+    e.preventDefault();
+    setFirstPwMsg({ type: '', text: '' });
+    const fbUser = auth.currentUser;
+    if (!fbUser || firstPwBusy) return;
+    const fail = (text) => setFirstPwMsg({ type: 'error', text });
+
+    if (firstPw.next.length < 6) return fail('A nova senha deve ter pelo menos 6 caracteres.');
+    if (firstPw.next !== firstPw.confirm) return fail('A confirmação de senha não confere.');
+
+    setFirstPwBusy(true);
+    try {
+      // O login com Google acabou de acontecer, então a autenticação está
+      // recente e o vínculo direto quase sempre funciona sem pop-up extra.
+      try {
+        await linkWithCredential(fbUser, EmailAuthProvider.credential(fbUser.email, firstPw.next));
+      } catch (err) {
+        if (err?.code !== 'auth/requires-recent-login') throw err;
+        // Sessão não está recente: confirma a identidade no Google e tenta de novo.
+        await reauthenticateWithPopup(fbUser, googleProvider);
+        await linkWithCredential(fbUser, EmailAuthProvider.credential(fbUser.email, firstPw.next));
+      }
+      setFirstPw({ next: '', confirm: '' });
+      // hasPassword true faz o card sumir e o painel aparecer.
+      setUser((u) => ({ ...u, hasPassword: true }));
+    } catch (err) {
+      fail(authErrorMessage(err));
+    } finally {
+      setFirstPwBusy(false);
     }
   };
 
@@ -1325,6 +1372,74 @@ export default function App() {
               Voltar ao login
             </button>
           </div>
+        </div>
+      </Screen>
+    );
+  }
+
+  // Primeiro login com Google: pede para criar uma senha antes do painel,
+  // para a pessoa também poder entrar com e-mail e senha.
+  // Contas com senha e contas Google antigas sem senha não veem este card
+  // (para elas, o botão "Definir senha" do topo continua disponível).
+  const showFirstPasswordCard =
+    user &&
+    !user.hasPassword &&
+    !firstPwDismissed &&
+    (user.createdAtMs || 0) > 0 &&
+    Date.now() - user.createdAtMs < FIRST_PASSWORD_WINDOW_MS;
+
+  if (showFirstPasswordCard) {
+    return (
+      <Screen>
+        <div className="w-full max-w-md bg-[#0f172a] border border-slate-800/80 rounded-2xl p-6 sm:p-8 shadow-2xl">
+          <div className="flex items-center gap-3 mb-6">
+            <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-white tracking-tight">Defina sua senha</h1>
+              <p className="text-xs text-slate-400">Só falta um passo para liberar o acesso</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-300 mb-2">
+            Você entrou com o Google. Crie uma senha para entrar também com e-mail e senha, sem precisar do Google toda vez.
+          </p>
+          <p className="text-xs text-slate-400 mb-6">
+            Conta: <span className="font-semibold text-white">{user.email}</span>
+          </p>
+
+          {firstPwMsg.text && (
+            <div className={`mb-4 p-3 rounded-xl border text-xs flex items-start gap-2 ${firstPwMsg.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/10 border-rose-500/30 text-rose-300'}`}>
+              {firstPwMsg.type === 'success' ? <Check className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />}
+              <span>{firstPwMsg.text}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleFirstPassword} className="space-y-3">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Defina sua senha (mín. 6 caracteres)</label>
+              <input type="password" value={firstPw.next} onChange={(e) => setFirstPw({ ...firstPw, next: e.target.value })} autoComplete="new-password" className={INPUT} disabled={firstPwBusy} autoFocus />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Confirme a senha</label>
+              <input type="password" value={firstPw.confirm} onChange={(e) => setFirstPw({ ...firstPw, confirm: e.target.value })} autoComplete="new-password" className={INPUT} disabled={firstPwBusy} />
+            </div>
+            <button
+              type="submit"
+              disabled={firstPwBusy}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-lg shadow-emerald-600/20 cursor-pointer"
+            >
+              {firstPwBusy ? 'Salvando…' : 'Salvar senha e entrar'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setFirstPw({ next: '', confirm: '' }); setFirstPwMsg({ type: '', text: '' }); setFirstPwDismissed(true); }}
+              className="w-full py-2 text-xs text-slate-400 hover:text-white transition cursor-pointer"
+            >
+              Definir depois
+            </button>
+          </form>
         </div>
       </Screen>
     );
