@@ -220,6 +220,7 @@ export default function App() {
         name: fbUser.displayName || (fbUser.email || '').split('@')[0] || 'Usuário',
         isAdmin: false,
         hasPassword: fbUser.providerData.some((p) => p.providerId === 'password'),
+        hasGoogle: fbUser.providerData.some((p) => p.providerId === 'google.com'),
         emailVerified: fbUser.emailVerified,
         createdAtMs: Date.parse(fbUser.metadata?.creationTime || '') || 0
       };
@@ -1306,10 +1307,12 @@ export default function App() {
   }
 
   // Conta nova com e-mail/senha precisa verificar o e-mail antes de entrar.
-  // Contas criadas antes do corte e login com Google não são travados.
+  // Contas criadas antes do corte e contas com Google vinculado não são
+  // travadas: o Google já verificou o e-mail, mesmo entrando com senha.
   const needsEmailVerification =
     user &&
     user.hasPassword &&
+    !user.hasGoogle &&
     !user.emailVerified &&
     (user.createdAtMs || 0) >= EMAIL_VERIFICATION_ENFORCED_FROM_MS;
 
