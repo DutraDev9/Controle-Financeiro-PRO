@@ -1,6 +1,29 @@
-# Controle Financeiro
+# ProFinance — Controle Financeiro
 
-## Rodar (3 comandos)
+**App ao vivo:** https://profinance-gamma.vercel.app
+
+Aplicativo web de controle financeiro pessoal: salário, cartões de crédito, parcelas e gastos em um só lugar, com os dados sincronizados na nuvem e acesso pelo celular ou pelo computador.
+
+## Funcionalidades
+
+- **Importação de fatura de cartão em PDF** — lê a fatura, detecta o mês dela, agrupa as parcelas da mesma compra em um único gasto, abate estornos e deduplica entre meses: reimportar a mesma fatura (ou importar a do mês seguinte) não duplica compras.
+- **Validação de limite** — antes de registrar um gasto no crédito, o app confere o limite disponível do cartão e bloqueia o que passar.
+- **Relatórios** — gastos por categoria e evolução dos últimos 6 meses.
+- **Login com Google ou e-mail/senha** — cadastro por e-mail exige verificação por link; no primeiro login com Google, um card pede para definir uma senha, para também poder entrar com e-mail e senha.
+- **Painel administrativo** — lista de usuários cadastrados, com opção de ver e apagar dados, protegido pelas regras de segurança do Firestore (a permissão de admin não pode ser obtida pelo app).
+- **Excluir a própria conta** e **recuperação de senha** pela tela de login.
+- **Máscara de valores em reais** nos formulários, com prévia do valor que será salvo.
+- **Interface responsiva**, pensada para uso no celular e no desktop.
+
+## Stack
+
+- **React** + **Vite**
+- **Tailwind CSS** + **shadcn/ui** (Radix)
+- **Firebase** — Authentication (Google e e-mail/senha) e Firestore, com regras de segurança próprias (`firestore.rules`)
+- **Vercel** — deploy
+- **Testes automatizados** dos cálculos financeiros com o test runner do Node (`npm test`)
+
+## Como rodar localmente
 
 ```bash
 npm install
@@ -9,7 +32,15 @@ npm run dev
 ```
 
 Abra o endereço que o Vite mostrar (normalmente http://localhost:5173).
-Para conferir os cálculos: `npm test`. Para gerar a versão de produção: `npm run build`.
+Para gerar a versão de produção: `npm run build`.
+
+## Testes
+
+```bash
+npm test
+```
+
+Roda a suíte de `src/lib/finance.test.js`, que cobre os cálculos de parcelas, o leitor de fatura em PDF, o agrupamento de parcelas, o abatimento de estornos e a deduplicação entre meses.
 
 ## Configurar o Firebase (uma vez só)
 
@@ -41,12 +72,17 @@ Ao entrar pela primeira vez, o app importa os dados salvos neste navegador (`cf_
 ## Estrutura
 ```
 index.html, vite.config.js, tailwind.config.js, postcss.config.js
+components.json          configuração do shadcn/ui
 .env / .env.example      chaves do Firebase
 firestore.rules          regras de segurança (colar no Console)
+firebase.json            configuração do Firebase
 src/main.jsx             entrada
 src/App.jsx              telas e fluxo
+src/index.css            estilos globais e tokens do Tailwind
 src/firebase.js          conexão com o Firebase
+src/components/ui/dialog.jsx  componente Dialog (shadcn/ui + Radix)
 src/lib/finance.js       cálculos (centavos, parcelas, faturas, leitor de PDF)
 src/lib/pdf.js           extração de texto do PDF
-src/lib/finance.test.js  testes
+src/lib/utils.js         utilitário cn() do shadcn/ui
+src/lib/finance.test.js  testes dos cálculos
 ```

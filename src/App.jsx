@@ -995,9 +995,12 @@ export default function App() {
     e.preventDefault();
     setEditError('');
     const cents = parseMaskedToCents(edit.amount);
-    if (cents <= 0 || !isValidMonth(edit.startMonth)) return;
+    if (cents <= 0) return setEditError('Informe um valor maior que zero.');
+    if (!isValidMonth(edit.startMonth)) return setEditError('Informe o mês da 1ª cobrança.');
     const isCredit = edit.method === 'credit';
-    if (isCredit && !finance.cards.some((c) => c.id === edit.cardId)) return;
+    if (isCredit && !finance.cards.some((c) => c.id === edit.cardId)) {
+      return setEditError('Este gasto está no crédito, mas o cartão dele não está mais cadastrado. Cadastre um cartão ou troque a forma de pagamento para Pix ou Débito.');
+    }
     if (isCredit) {
       // Na edição, o valor antigo do gasto não conta no limite usado.
       const card = finance.cards.find((c) => c.id === edit.cardId);
